@@ -1,0 +1,461 @@
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Subject, Subscription } from 'rxjs';
+import { z, ZodTypeAny } from 'zod';
+import { EventTypeConfig, shared } from './config';
+import { isoToEpoch, localToLatLon } from './geo';
+import { JournalLevel, JournalService } from './journal.service';
+import { MqttMessage, MqttService } from './mqtt.service';
+import {
+  AiResult,
+  AiSchema,
+  BeaconSchema,
+  EventSchema,
+  HeartbeatSchema,
+  MissionSchema,
+  MissionUpdate,
+  Robot,
+  RobotSchema,
+  TargetSchema,
+} from './schemas';
+import { SignatureError, SigningService } from './signing';
+
+export type Freshness = 'LIVE' | 'STALE' | 'LOST';
+export type LinkStatus = 'OK' | 'DEGRADED' | 'LOST' | 'UNKNOWN';
+export type Kind = 'target' | 'beacon';
+
+/** Une cible suivie (targets/<id>) ou une balise déposée par le Writer (beacons/<id>). */
+interface PointRecord {
+  kind: Kind;
+  id: string;
+  x: number;
+  y: number;
+  ts: number;
+  event_type: string;
+  confidence: number;
+  sigma_x: number;
+  sigma_y: number;
+  orientation: number;
+  info: string;
+  severity: string | null;
+  source: string | null;
+  flagged_lost: boolean;
+  received_at: number;
+  first_seen: number;
+  updates: number;
+  acknowledged_by?: string;
+}
+
+export interface PlanItem {
+  id: string;
+  kind: Kind;
+  beaconId: string | null;
+  pos: { x: number; y: number };
+}
+
+/** Plan de mission envoyé par le poste de commandement (l'ONA l'exécute balise par balise). */
+export interface Plan {
+  plan_id: string;
+  created_at: number;
+  created_by: string;
+  target_ids: string[];
+  items: PlanItem[];
+  follows_ai_proposal: boolean;
+  note?: string;
+  status: 'sent' | 'cancelled';
+}
+
+const ONA_PREFIXES = ['targets/', 'robots/', 'events/', 'beacons/', 'missions/', 'ona/'];
+const MAX_PAYLOAD = 256 * 1024;
+const now = () => Date.now() / 1000;
+const SEVERITY_LEVEL: Record<string, JournalLevel> = { critical: 'critical', warn: 'caution', info: 'info' };
+const MISSION_TEXT: Record<string, string> = {
+  pending: 'en attente', active: 'en cours', done: 'terminée', cancelled: 'annulée', failed: 'échouée',
+};
+
+/**
+ * État du poste de commandement : cibles, balises, robots, missions, lien ONA, résultats de l'IA.
+ * Calcule la fraîcheur (LIVE / STALE / LOST) et le vieillissement de chaque information,
+ * puis publie un instantané chaque seconde vers les navigateurs.
+ */
+@Injectable()
+export class StateService implements OnModuleInit, OnModuleDestroy {
+  private readonly log = new Logger('State');
+  private readonly points = new Map<string, PointRecord>();
+  private readonly robots = new Map<string, { data: Robot; received_at: number }>();
+  private readonly missions = new Map<string, MissionUpdate & { received_at: number }>();
+  private readonly plans: Plan[] = [];
+  private readonly seenEvents = new Set<string>();
+  private ai?: { data: AiResult; received_at: number };
+  private lastHeartbeat?: number;
+  private lastOnaMessage?: number;
+  private rejected = 0;
+  private verified = 0;
+  private lastRejection?: { reason: string; topic: string; at: number };
+  private readonly rejectNoticeAt = new Map<string, number>();
+  private readonly lastStatus = new Map<string, string>();
+  private lastLink: LinkStatus = 'UNKNOWN';
+  private timer?: NodeJS.Timeout;
+  private sub?: Subscription;
+  readonly snapshot$ = new Subject<ReturnType<StateService['snapshot']>>();
+
+  constructor(
+    private readonly mqtt: MqttService,
+    private readonly journal: JournalService,
+    private readonly signing: SigningService,
+  ) {}
+
+  onModuleInit(): void {
+    this.sub = this.mqtt.messages$.subscribe((m) => this.handle(m));
+    this.timer = setInterval(() => this.tick(), 1000);
+  }
+
+  onModuleDestroy(): void {
+    this.sub?.unsubscribe();
+    if (this.timer) clearInterval(this.timer);
+  }
+
+  // ---------------------------------------------------------------- réception
+  /** Compte un rejet et le journalise (au plus une fois toutes les 10 s par topic et par raison). */
+  private reject(topic: string, reason: string, level: 'caution' | 'serious' = 'caution'): void {
+    this.rejected += 1;
+    const t = now();
+    this.lastRejection = { reason, topic, at: t };
+    const family = topic.split('/')[0];
+    const key = `${family}|${reason}`;
+    if (t - (this.rejectNoticeAt.get(key) ?? 0) > 10) {
+      this.rejectNoticeAt.set(key, t);
+      this.journal.record({
+        kind: 'system', level, actor: 'sécurité', action: 'message_rejected',
+        text: `Message rejeté sur ${topic} : ${reason}`,
+      });
+    }
+  }
+
+  private parse<S extends ZodTypeAny>(topic: string, schema: S, raw: unknown): z.infer<S> | null {
+    const res = schema.safeParse(raw);
+    if (res.success) return res.data;
+    const issue = res.error.issues[0];
+    this.reject(topic, `format invalide (${issue.path.join('.') || 'message'} : ${issue.message})`);
+    return null;
+  }
+
+  private handle({ topic, payload }: MqttMessage): void {
+    if (payload.length > MAX_PAYLOAD) {
+      this.reject(topic, 'message trop volumineux');
+      return;
+    }
+    let raw: unknown;
+    if (ONA_PREFIXES.some((p) => topic.startsWith(p))) {
+      // Données de l'ONA : signature Ed25519, fraîcheur et unicité vérifiées avant tout traitement
+      try {
+        raw = this.signing.openOna(payload);
+        this.verified += 1;
+      } catch (err) {
+        const reason = err instanceof SignatureError ? err.message : 'contenu illisible';
+        this.reject(topic, reason, reason === 'message non signé' ? 'caution' : 'serious');
+        return;
+      }
+      this.lastOnaMessage = now();
+    } else {
+      try {
+        raw = JSON.parse(payload.toString('utf8'));
+      } catch {
+        this.reject(topic, 'contenu illisible');
+        return;
+      }
+    }
+    const t = now();
+    const family = topic.split('/')[0];
+
+    if (topic === 'ona/heartbeat') {
+      if (this.parse(topic, HeartbeatSchema, raw)) this.lastHeartbeat = t;
+    } else if (family === 'targets') {
+      const d = this.parse(topic, TargetSchema, raw);
+      if (d) {
+        this.upsertPoint({
+          kind: 'target', id: d.id, x: d.pos.x, y: d.pos.y, ts: isoToEpoch(d.ts),
+          event_type: d.eventType ?? 'unknown',
+          confidence: d.confidence ?? 0.5,
+          sigma_x: d.uncertainty?.sigmaX ?? 1, sigma_y: d.uncertainty?.sigmaY ?? 1,
+          orientation: d.uncertainty?.angleDeg ?? 0,
+          info: '', severity: d.severity ?? null, source: d.source ?? null, flagged_lost: d.status === 'lost',
+        }, t);
+      }
+    } else if (family === 'beacons') {
+      const d = this.parse(topic, BeaconSchema, raw);
+      if (d) {
+        this.upsertPoint({
+          kind: 'beacon', id: d.id, x: d.pos.x, y: d.pos.y, ts: isoToEpoch(d.ts),
+          event_type: d.eventType ?? 'unknown',
+          confidence: shared.beacons.default_confidence,
+          sigma_x: shared.beacons.default_sigma_m, sigma_y: shared.beacons.default_sigma_m, orientation: 0,
+          info: d.info ?? '', severity: d.severity ?? null, source: d.source ?? null,
+          flagged_lost: d.status === 'expired',
+        }, t);
+      }
+    } else if (family === 'robots') {
+      const d = this.parse(topic, RobotSchema, raw);
+      if (d) this.robots.set(d.id, { data: d, received_at: t });
+    } else if (family === 'events') {
+      const d = this.parse(topic, EventSchema, raw);
+      if (d && !this.seenEvents.has(d.id)) {
+        this.seenEvents.add(d.id);
+        if (this.seenEvents.size > 5000) this.seenEvents.delete(this.seenEvents.values().next().value as string);
+        this.journal.record({
+          kind: 'system', level: SEVERITY_LEVEL[d.severity ?? 'info'], actor: 'ONA', action: `event_${d.type}`,
+          text: d.note || `Événement ${d.type}`, data: { event_id: d.id },
+        });
+      }
+    } else if (family === 'missions') {
+      const d = this.parse(topic, MissionSchema, raw);
+      if (d) {
+        const prev = this.missions.get(d.id);
+        if (!prev || prev.status !== d.status) {
+          const dest = d.target?.beaconId ?? (d.target?.pos ? `(${d.target.pos.x.toFixed(0)} m, ${d.target.pos.y.toFixed(0)} m)` : '?');
+          this.journal.record({
+            kind: 'system', level: d.status === 'failed' ? 'serious' : 'info', actor: 'Executor', action: 'mission_status',
+            text: `Mission ${d.id} vers ${dest} : ${MISSION_TEXT[d.status]}`, data: { mission_id: d.id, status: d.status },
+          });
+        }
+        this.missions.set(d.id, { ...d, received_at: t });
+        if (this.missions.size > 200) this.missions.delete(this.missions.keys().next().value as string);
+      }
+    } else if (topic === 'cp/ai/priorities') {
+      const ai = this.parse(topic, AiSchema, raw);
+      if (ai) this.ai = { data: ai, received_at: t };
+    }
+  }
+
+  private upsertPoint(p: Omit<PointRecord, 'received_at' | 'first_seen' | 'updates' | 'acknowledged_by'>, t: number): void {
+    const existing = this.points.get(p.id);
+    if (!existing) {
+      this.points.set(p.id, { ...p, received_at: t, first_seen: t, updates: 1 });
+      const cfg = this.typeConfig(p.event_type);
+      const what = p.kind === 'beacon' ? 'Nouvelle balise' : 'Nouvelle cible';
+      this.journal.record({
+        kind: 'system', level: p.event_type === 'victim' ? 'serious' : 'caution', actor: 'système', action: 'new_target',
+        text: `${what} ${p.id} : ${cfg.label.toLowerCase()}${p.info ? ` (« ${p.info.slice(0, 80)} »)` : ''}`,
+        data: { target_id: p.id },
+      });
+      return;
+    }
+    if (p.ts < existing.ts) return; // message plus ancien : on garde le plus récent
+    const fresher = p.ts > existing.ts;
+    Object.assign(existing, p, { received_at: t, updates: existing.updates + (fresher ? 1 : 0) });
+  }
+
+  // ---------------------------------------------------------------- accès pour les actions opérateur
+  acknowledge(targetId: string, username: string): boolean {
+    const rec = this.points.get(targetId);
+    if (!rec) return false;
+    rec.acknowledged_by = username;
+    return true;
+  }
+
+  hasTarget(targetId: string): boolean {
+    return this.points.has(targetId);
+  }
+
+  planItem(targetId: string): PlanItem | null {
+    const p = this.points.get(targetId);
+    if (!p) return null;
+    return { id: p.id, kind: p.kind, beaconId: p.kind === 'beacon' ? p.id : null, pos: { x: p.x, y: p.y } };
+  }
+
+  aiProposal(): string[] {
+    return this.ai?.data.mission_proposal.target_ids ?? [];
+  }
+
+  addPlan(plan: Plan): void {
+    this.plans.push(plan);
+    if (this.plans.length > 20) this.plans.shift();
+  }
+
+  cancelLatestPlan(): Plan | null {
+    const plan = [...this.plans].reverse().find((p) => p.status === 'sent') ?? null;
+    if (plan) plan.status = 'cancelled';
+    return plan;
+  }
+
+  // ---------------------------------------------------------------- calculs
+  private typeConfig(eventType: string): EventTypeConfig {
+    return shared.event_types[eventType] ?? shared.default_type;
+  }
+
+  private freshness(age: number, live: number, lost: number): Freshness {
+    return age < live ? 'LIVE' : age < lost ? 'STALE' : 'LOST';
+  }
+
+  private linkStatus(t: number): { status: LinkStatus; heartbeat_age_s: number | null } {
+    if (!this.mqtt.connected) return { status: 'LOST', heartbeat_age_s: this.lastHeartbeat ? t - this.lastHeartbeat : null };
+    if (this.lastHeartbeat === undefined) return { status: 'UNKNOWN', heartbeat_age_s: null };
+    const age = t - this.lastHeartbeat;
+    const status: LinkStatus = age < shared.link.degraded_s ? 'OK' : age < shared.link.lost_s ? 'DEGRADED' : 'LOST';
+    return { status, heartbeat_age_s: age };
+  }
+
+  snapshot() {
+    const t = now();
+    const targets = [...this.points.values()].map((p) => {
+      const cfg = this.typeConfig(p.event_type);
+      const beacon = p.kind === 'beacon';
+      const age = Math.max(0, t - p.ts);
+      const live = beacon ? shared.beacons.live_s : cfg.live_s;
+      const lost = beacon ? shared.beacons.lost_s : cfg.lost_s;
+      const halfLife = beacon ? shared.beacons.half_life_s : cfg.half_life_s;
+      const growth = (cfg.sigma_growth_m_per_min * age) / 60;
+      const { latitude, longitude } = localToLatLon(p.x, p.y);
+      return {
+        target_id: p.id,
+        kind: p.kind,
+        event_type: p.event_type,
+        label: cfg.label,
+        info: p.info,
+        severity: p.severity,
+        source: p.source,
+        x: p.x,
+        y: p.y,
+        latitude,
+        longitude,
+        timestamp: p.ts,
+        age_s: age,
+        received_age_s: t - p.received_at,
+        status: p.flagged_lost ? 'LOST' : this.freshness(age, live, lost),
+        live_s: live,
+        lost_s: lost,
+        confidence: p.confidence,
+        confidence_eff: p.confidence * Math.pow(0.5, age / halfLife),
+        sigma_x: p.sigma_x,
+        sigma_y: p.sigma_y,
+        sigma_x_eff: Math.min(shared.sigma_max_m, p.sigma_x + growth),
+        sigma_y_eff: Math.min(shared.sigma_max_m, p.sigma_y + growth),
+        orientation: p.orientation,
+        first_seen: p.first_seen,
+        updates: p.updates,
+        acknowledged_by: p.acknowledged_by ?? null,
+      };
+    });
+    const robots = [...this.robots.values()].map(({ data: r }) => {
+      const age = Math.max(0, t - isoToEpoch(r.ts));
+      const { latitude, longitude } = localToLatLon(r.pos.x, r.pos.y);
+      return {
+        robot_id: r.id,
+        role: r.id,
+        x: r.pos.x,
+        y: r.pos.y,
+        latitude,
+        longitude,
+        battery: r.batteryPct == null ? undefined : r.batteryPct / 100,
+        state: r.state ?? '',
+        age_s: age,
+        status: this.freshness(age, shared.robots.live_s, shared.robots.lost_s),
+      };
+    });
+    const missions = [...this.missions.values()]
+      .sort((a, b) => isoToEpoch(b.ts) - isoToEpoch(a.ts))
+      .slice(0, 20)
+      .map((m) => ({
+        mission_id: m.id,
+        status: m.status,
+        objective: m.objective ?? '',
+        beacon_id: m.target?.beaconId ?? null,
+        pos: m.target?.pos ?? null,
+        updated_at: isoToEpoch(m.ts),
+      }));
+    const link = this.linkStatus(t);
+    return {
+      server_time: t,
+      link: {
+        ...link,
+        broker_connected: this.mqtt.connected,
+        last_message_age_s: this.lastOnaMessage ? t - this.lastOnaMessage : null,
+        rejected_messages: this.rejected,
+      },
+      integrity: {
+        signatures_required: this.signing.required,
+        verified: this.verified,
+        rejected: this.rejected,
+        last_rejection: this.lastRejection ? { ...this.lastRejection, age_s: t - this.lastRejection.at } : null,
+      },
+      targets,
+      robots,
+      ai: this.ai ? { ...this.ai.data, age_s: t - this.ai.received_at } : null,
+      missions,
+      plans: [...this.plans].reverse(),
+    };
+  }
+
+  private tick(): void {
+    const snap = this.snapshot();
+    this.detectTransitions(snap);
+    this.snapshot$.next(snap);
+  }
+
+  /** Journalise les changements d'état visibles par l'opérateur. */
+  private detectTransitions(snap: ReturnType<StateService['snapshot']>): void {
+    const linkText: Record<LinkStatus, string> = {
+      OK: 'Lien ONA rétabli',
+      DEGRADED: 'Lien ONA dégradé : signal irrégulier',
+      LOST: 'Lien ONA perdu : les informations affichées vieillissent',
+      UNKNOWN: 'Lien ONA : en attente du premier signal',
+    };
+    if (snap.link.status !== this.lastLink) {
+      if (!(this.lastLink === 'UNKNOWN' && snap.link.status === 'OK')) {
+        const level = snap.link.status === 'LOST' ? 'critical' : snap.link.status === 'DEGRADED' ? 'caution' : 'info';
+        this.journal.record({ kind: 'system', level, actor: 'système', action: 'link_change', text: linkText[snap.link.status] });
+      }
+      this.lastLink = snap.link.status;
+    }
+    for (const tg of snap.targets) {
+      const key = `t:${tg.target_id}`;
+      const prev = this.lastStatus.get(key);
+      if (prev && prev !== tg.status) {
+        const what = tg.kind === 'beacon' ? 'Balise' : 'Cible';
+        const text =
+          tg.status === 'LIVE'
+            ? `${what} ${tg.target_id} de nouveau à jour`
+            : tg.status === 'STALE'
+              ? `${what} ${tg.target_id} vieillit : aucune nouvelle depuis ${Math.round(tg.age_s)} s`
+              : `${what} ${tg.target_id} perdue : information trop ancienne ou marquée perdue`;
+        this.journal.record({
+          kind: 'system', level: tg.status === 'LOST' ? 'serious' : tg.status === 'STALE' ? 'caution' : 'info',
+          actor: 'système', action: 'status_change', text, data: { target_id: tg.target_id, status: tg.status },
+        });
+      }
+      this.lastStatus.set(key, tg.status);
+    }
+    for (const r of snap.robots) {
+      const key = `r:${r.robot_id}`;
+      const prev = this.lastStatus.get(key);
+      if (prev !== r.status && (prev || r.status === 'LIVE')) {
+        const name = r.robot_id === 'writer' ? 'Writer' : r.robot_id === 'executor' ? 'Executor' : r.robot_id;
+        const text =
+          r.status === 'LIVE'
+            ? `${name} en ligne`
+            : r.status === 'STALE'
+              ? `${name} silencieux depuis ${Math.round(r.age_s)} s`
+              : r.robot_id === 'writer'
+                ? `${name} perdu : ses balises restent sur la carte`
+                : `${name} perdu : plus de position reçue`;
+        this.journal.record({
+          kind: 'system', level: r.status === 'LOST' ? 'critical' : r.status === 'STALE' ? 'caution' : 'info',
+          actor: 'système', action: 'robot_status', text, data: { robot_id: r.robot_id, status: r.status },
+        });
+      }
+      this.lastStatus.set(key, r.status);
+    }
+    if (this.ai) {
+      for (const a of this.ai.data.targets) {
+        const key = `f:${a.target_id}`;
+        const had = this.lastStatus.get(key) === '1';
+        if (a.flags.length && !had) {
+          this.journal.record({
+            kind: 'system', level: 'serious', actor: 'IA', action: 'ai_flag',
+            text: `${a.target_id} : ${a.flags[0]}`, data: { target_id: a.target_id },
+          });
+        }
+        this.lastStatus.set(key, a.flags.length ? '1' : '0');
+      }
+    }
+  }
+}

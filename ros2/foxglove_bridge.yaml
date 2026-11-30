@@ -1,0 +1,15 @@
+# Foxglove Bridge sécurisé (conteneur ros) : TLS, lecture seule, liste blanche de topics.
+# Chemins = montages définis dans docker-compose.yml. Vérifier sur votre version : ros2 param dump /foxglove_bridge
+foxglove_bridge:
+  ros__parameters:
+    port: 8765
+    address: "0.0.0.0"
+    tls: true
+    certfile: "/app/broker/certs/server.crt"
+    keyfile: "/app/broker/certs/server.key"
+    topic_whitelist: ["^/ona/.*", "^/executor/.*", "^/odom$", "^/scan$", "^/tf$", "^/tf_static$", "^/battery_state$", "^/viz/.*", "^/diagnostics$", "^/rosout$"]
+    client_topic_whitelist: ["^$"]
+    service_whitelist: ["^$"]
+    param_whitelist: ["^$"]
+    capabilities: ["connectionGraph"]
+    send_buffer_limit: 10000000

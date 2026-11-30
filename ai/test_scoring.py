@@ -1,0 +1,66 @@
+"""Tests du moteur de décision. Lancer : python3 -m unittest discover -s ai"""
+import json
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from scoring import DecisionEngine  # noqa: E402
+
+CFG = json.loads((Path(__file__).resolve().parent.parent / "config" / "event-types.json").read_text())
+LAT, LON = 36.8065, 10.1815
+M = 1 / 111_320  # un mètre en degrés de latitude
+
+
+def msg(tid, etype, ts, dy=0.0, conf=0.9, sigma=2.0):
+    return {"target_id": tid, "event_type": etype, "timestamp": ts, "latitude": LAT + dy * M,
+            "longitude": LON, "confidence": conf, "sigma_x": sigma, "sigma_y": sigma}
+
+
+class DecisionEngineTest(unittest.TestCase):
+    def setUp(self):
+        self.e = DecisionEngine(CFG)
+        self.now = 1_000_000.0
+
+    def by_id(self, result, tid):
+        return next(t for t in result["targets"] if t["target_id"] == tid)
+
+    def test_score_equals_sum_of_contributions(self):
+        self.e.ingest(msg("T-1", "victim", self.now), self.now)
+        t = self.by_id(self.e.evaluate(self.now), "T-1")
+        self.assertAlmostEqual(t["score"], sum(c["points"] for c in t["contributions"]), places=1)
+
+    def test_victim_near_fire_ranks_first(self):
+        self.e.ingest(msg("T-near", "victim", self.now, dy=0), self.now)
+        self.e.ingest(msg("T-far", "victim", self.now, dy=200), self.now)
+        self.e.ingest(msg("F-1", "fire", self.now, dy=8), self.now)
+        r = self.e.evaluate(self.now)
+        near, far = self.by_id(r, "T-near"), self.by_id(r, "T-far")
+        self.assertGreater(near["score"], far["score"])
+        self.assertTrue(any(c["factor"] == "proximity" for c in near["contributions"]))
+        self.assertEqual(r["mission_proposal"]["target_ids"][0], "T-near")
+
+    def test_position_jump_is_flagged_and_discarded(self):
+        self.e.ingest(msg("T-1", "victim", self.now, dy=0), self.now)
+        self.e.ingest(msg("T-1", "victim", self.now + 5, dy=80), self.now + 5)
+        t = self.by_id(self.e.evaluate(self.now + 5), "T-1")
+        self.assertTrue(any("Saut de position" in f for f in t["flags"]))
+        self.assertAlmostEqual(self.e.tracks["T-1"].report.lat, LAT, places=6)
+
+    def test_replay_is_flagged(self):
+        self.e.ingest(msg("T-1", "victim", self.now), self.now)
+        self.e.ingest(msg("T-1", "victim", self.now - 30), self.now)
+        t = self.by_id(self.e.evaluate(self.now), "T-1")
+        self.assertTrue(any("rejeu" in f for f in t["flags"]))
+
+    def test_lost_target_is_off_and_excluded_from_mission(self):
+        self.e.ingest(msg("T-old", "victim", self.now - 500), self.now)
+        r = self.e.evaluate(self.now)
+        t = self.by_id(r, "T-old")
+        self.assertEqual(t["status"], "LOST")
+        self.assertEqual(t["level"], "off")
+        self.assertNotIn("T-old", r["mission_proposal"]["target_ids"])
+
+
+if __name__ == "__main__":
+    unittest.main()

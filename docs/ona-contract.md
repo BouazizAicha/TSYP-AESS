@@ -1,68 +1,64 @@
-# ONA Contract (dashboard integration)
+# Contrat ONA ↔ poste de commandement (phase 2)
 
-Flow: `ROS2 bridge -> MQTT -> backend -> WS -> dashboard`. Dashboard never talks to robots directly.
+Flux : `ROS 2 → ros2/ros_mqtt_bridge.py → MQTT (TLS mutuel, messages signés) → serveur NestJS → WebSocket chiffré → dashboard`.
+Le dashboard ne parle jamais directement aux robots. Les topics et les charges utiles de la phase 1 sont conservés ;
+la phase 2 ajoute la sécurité, quelques champs facultatifs, le battement de cœur et les plans de mission.
 
-## MQTT in (backend subscribes)
+## Transport
 
-- `targets/<id>`: `{ id, pos:{x,y}, theta?, ts(ISO), confidence, source, status, uncertainty:{sigmaX,sigmaY,angleDeg} }`
-- `robots/<id>`, `events/<id>`, `beacons/<id>`, `missions/<id>`: `{ id, ts, ... }`
-- Units: meters, local frame (origin = writer start). Time: ISO-8601 UTC from source.
+- Broker Mosquitto, port **8883**, TLS 1.2+ avec **certificat client obligatoire** + mot de passe par composant (`scripts/setup.py`).
+- Chaque message de l'ONA est enveloppé et **signé Ed25519** par l'ONA :
+  `{"v":1,"kid":"ona","ts":"<epoch s>","nonce":"<hex>","data":"<JSON du message>","sig":"<base64>"}`.
+- Chaque commande du poste de commandement est signée de la même façon avec `"kid":"cp"`.
+- Rejet : signature invalide, émetteur inconnu, message de plus de 10 min, nonce déjà vu, format hors contrat, plus de 256 Ko.
+- Code de référence : `pycommon/signing.py` (Python) et `backend/src/signing.ts` (Node.js), compatibles entre eux.
 
-## WebSocket (backend `WS_PORT`, default 4311)
+## MQTT : ONA → poste de commandement
 
-Envelope: `{ kind: target|telemetry|event|beacon|mission|ona.status|cmd|cmd.ack, id, seq, ts, source, payload }`.
-Unknown kinds dropped + counted. Dedupe by `id`.
+Unités : mètres dans le repère local (x = est, y = nord, origine = point d'ancrage de `config/site.json`).
+Temps : ISO-8601 UTC **de la source** (jamais l'heure de réception : une information gardée pendant une coupure arrive déjà vieillie).
 
-## Commands (dashboard -> WS -> MQTT `cmd/<action>`)
+| Topic | Contenu | Nouveau en phase 2 |
+|---|---|---|
+| `targets/<id>` | `{ id, pos:{x,y}, theta?, ts, confidence, source, status: tracked\|lost, uncertainty:{sigmaX,sigmaY,angleDeg} }` | `eventType?` (`victim`, `fire`, `gas`, `structural`, `hazard`, `obstacle`), `severity?` |
+| `beacons/<id>` | `{ id, pos, info, source, ts (= instant du dépôt), status: active\|expired }` | `eventType?`, `severity?` |
+| `events/<id>` | `{ id, type: hazard\|victim\|obstacle\|system, pos, severity: info\|warn\|critical, source, ts, note }` | — |
+| `robots/<id>` | `{ id, pos, theta, batteryPct, state, source, ts }` ; `state` : `exploring`, `degraded`, `fault(<capteur>)`, `node-down`, ou l'état de l'Executor | — |
+| `missions/<id>` | `{ id, targetRobot, objective, target:{beaconId,pos}, status: pending\|active\|done\|cancelled\|failed, updatedAt, ts }` | — |
+| `ona/heartbeat` | `{ timestamp (epoch s), seq, source }`, 1 Hz | nouveau |
 
-`{ kind:'cmd', id, ts, source:'dashboard', payload:{ action:'sync|assign-mission|cancel-mission|request-status|reset-map', ... } }`
-Allowed actions validated in `shared/contract.js`; invalid dropped + counted, never published to MQTT.
-Backend replies `cmd.ack: { ackFor, status: received|synced, action?, count? }`.
-`sync` replays snapshot (latest per id, cap 500) then ack; never republished to MQTT.
-Dashboard shows PENDING until ack, NO ACK after 10s timeout. `ona.status` broadcast on connect.
+Le bridge republie cibles, balises et mission toutes les 3 à 5 s avec leur horodatage d'origine (les clients qui
+arrivent en cours de route convergent). Une cible sans nouvelle depuis 3 min n'est plus republiée.
 
-## Env
+## MQTT : poste de commandement → ONA (`cmd/<action>`)
 
-- Backend: `MQTT_URL`, `WS_PORT`, `MQTT_TOPICS`, `CMD_TOPIC_PREFIX`, `HEARTBEAT_MS` (default 15000), `SNAPSHOT_CAP` (default 500)
-- Dashboard: `VITE_WS_URL`, `VITE_LIVE_MS` (default 5000), `VITE_STALE_MS` (default 15000)
+Enveloppe de commande (dans `data`) : `{ kind:'cmd', id, ts, source:'dashboard', payload:{ action, ... } }`.
 
-## Resilience
+| Action | Payload | Effet |
+|---|---|---|
+| `assign-plan` (phase 2) | `{ planId, createdBy, items:[{ id, beaconId?, pos:{x,y} }], objective }` | annule la mission en cours ; l'Executor visite les étapes dans l'ordre, une mission `M-n` par étape |
+| `assign-mission` | `{ beaconId }` ou `{ target:{pos} }` | une seule destination (compatibilité phase 1) |
+| `cancel-mission` | `{}` | annule la mission en cours et le reste du plan |
+| `reset-map`, `set-zone` | comme en phase 1 | simulateurs uniquement |
 
-- Backend broadcasts `ona.status` on connect + every `HEARTBEAT_MS` (`{ ona: connected|disconnected, dropped, heartbeat, uptimeS, tracked }`). MQTT `close` flips `ona` to `disconnected`.
-- Dashboard freezes UI on WS close with `LINK LOST — data frozen at <lastMsgAt>`, backoff reconnect, `sync` replay with dedupe by `id`.
-- Invalid/unknown messages dropped + counted, never crash UI.
+Sans plan en cours, l'Executor reste autonome (`AUTO_DISPATCH`) : il part vers chaque nouvelle balise, par sévérité.
 
-## Production (real ONA)
+## Poste de commandement → navigateur
 
-1. Stop sim: don't run `npm run sim`.
-2. Point backend at real broker: `MQTT_URL=mqtt://<ona-broker>:1883 npm start`.
-3. Point dashboard at backend: `VITE_WS_URL=ws://<backend-host>:4311 npm run dev` (or build + serve `dist/`).
-4. Tune staleness without code change: `VITE_LIVE_MS`, `VITE_STALE_MS`.
+Socket.IO sur HTTPS (même port que le dashboard, 3001), jeton JWT obligatoire à la connexion.
+Le serveur pousse un instantané par seconde (`snapshot` : cibles et balises avec fraîcheur et incertitude
+vieillie, robots, missions, plans, IA, état du lien, intégrité) et les entrées du journal (`journal`).
+Actions acceptées (rôle opérateur, 10 par 10 s au plus) : `mission:send`, `mission:cancel`, `target:ack`.
 
-## Local dev
+## Topics ROS 2 (inchangés)
 
-1. `mosquitto -c mosquitto/mosquitto.conf` (or docker)
-2. `cd backend && npm i && npm start` (second terminal: `npm run sim`)
-3. `cd dashboard && npm i && npm run dev` -> http://localhost:5173
+`/ona/parsed_targets` et `/ona/beacons` (String JSON : `target_id|id`, `timestamp|ts`, `latitude/longitude` ou `x/y`,
+`confidence`, `sigma_x`, `sigma_y`, `orientation`, `event_type`, `severity`, `info`), `/odom`, `/battery_state`,
+`/diagnostics`, `/scan`, `/executor/odom`, `/executor/status`, `/executor/mission`.
+Ajout phase 2 : `/viz/map` (GeoJSON), `/viz/robots/<id>/fix` et des lignes `/diagnostics` par cible, pour Foxglove.
 
-## ROS 2 bridge (`ros2/`)
+## Points à confirmer avec la Team 1
 
-`/ona/parsed_targets` (std_msgs/String, JSON) -> `ros_mqtt_bridge.py` -> MQTT -> backend -> WS -> dashboard.
-
-- Accepted target fields: `target_id|id`, `timestamp|ts` (epoch s/ms or ISO), `latitude/longitude` **or** `x/y`,
-  `confidence`, `sigma_x|sigmaX`, `sigma_y|sigmaY`, `orientation|angleDeg`, `source`. Lat/lon are converted to the
-  local frame around the same anchor as the dashboard (`ANCHOR_LAT/ANCHOR_LON`, default Tunis).
-- The **source timestamp is preserved** (never replaced by receive time). If the ONA stops publishing a target it ages:
-  PoD decays as `exp(-lambda*age)` and the uncertainty ellipse grows (`VITE_DECAY_LAMBDA`, `VITE_ELLIPSE_GROWTH`).
-- Robot health -> `robots/writer` (`state`: `exploring | degraded | fault(<part>) | node-down`) and `events/*` (type `system`).
-  One silent topic while the node is alive = sensor/hardware; all topics silent = node crash (software).
-- Env: `MQTT_HOST`, `MQTT_PORT`, `ROBOT_ID`, `ANCHOR_LAT`, `ANCHOR_LON`, `SIM_ONA=0` to disable the fake ONA.
-
-### Missions (dashboard -> Executor) and beacons
-
-- `/ona/beacons` (String JSON: `beacon_id, x/y | latitude/longitude, info, timestamp, event_type, severity`) -> `beacons/<id>`;
-  first sighting also emits `events/beacon-<id>-<ms>` (victim/hazard).
-- Dashboard "Send Executor to <beacon>" -> `cmd/assign-mission` -> bridge looks up the beacon position, publishes
-  `missions/M-n` (`pending`) and `/executor/mission`; the Executor drives there, inspects (4 s), returns.
-  Mission status `active` / `done` comes back from `/executor/status`. `cmd/cancel-mission` stops it.
-- "Critical" pill = unresolved alerts: events sharing the same key (`id` minus the `-<ms>` suffix) are resolved by a later `info` one.
+- Le champ `event_type` des cibles (sans lui, une cible est classée « Cible » avec un poids par défaut).
+- Le sens de `orientation` (supposé : degrés, sens trigonométrique depuis l'est).
+- Les coordonnées GPS du point d'ancrage (`config/site.json` et `ANCHOR_LAT/ANCHOR_LON` du bridge).

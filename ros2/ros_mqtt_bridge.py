@@ -10,11 +10,18 @@ Pont ROS 2 (Humble) <-> MQTT pour le Command Post.
     /diagnostics + silence topics     -> events/<id>       (sur changement)
 
   Dashboard -> backend -> MQTT -> ROS 2
+    cmd/assign-plan     -> /executor/mission  (plan ordonne : une etape apres l'autre)
     cmd/assign-mission  -> /executor/mission  (l'Executor se deplace jusqu'a la balise)
     cmd/cancel-mission  -> /executor/mission  {"cancel": true}
 
-Variables d'environnement :
-  MQTT_HOST (def. 192.168.190.1)   MQTT_PORT (def. 1883)   ROBOT_ID (def. writer)
+Securite (phase 2) :
+  - connexion MQTT en TLS mutuel (certificat client ona_bridge + mot de passe), voir scripts/setup.py ;
+  - chaque message publie est signe (Ed25519, cle privee de l'ONA) ;
+  - une commande n'est executee que si elle est signee par le poste de commandement ;
+  - battement de coeur signe sur ona/heartbeat (1 Hz) : le poste detecte la perte du lien.
+
+Variables d'environnement (sinon valeurs du fichier .env genere par scripts/setup.py) :
+  MQTT_HOST   MQTT_PORT   ROBOT_ID (def. writer)
   ANCHOR_LAT / ANCHOR_LON (def. Tunis, comme le dashboard)
 
 Lancer :  source /opt/ros/humble/setup.bash && python3 ros_mqtt_bridge.py
@@ -22,9 +29,10 @@ Lancer :  source /opt/ros/humble/setup.bash && python3 ros_mqtt_bridge.py
 import json
 import os
 import queue
+import sys
 import time
+from pathlib import Path
 
-import paho.mqtt.client as mqtt
 import rclpy
 from diagnostic_msgs.msg import DiagnosticArray
 from nav_msgs.msg import Odometry
@@ -35,6 +43,14 @@ from std_msgs.msg import String
 
 import bridge_core as core
 import zone
+
+# pycommon (securite) : a cote de ce fichier dans le conteneur (/app), ou a la racine du depot
+for _root in (Path(__file__).resolve().parent, Path(__file__).resolve().parent.parent):
+    if (_root / 'pycommon').is_dir():
+        sys.path.insert(0, str(_root))
+        break
+from pycommon.env import connect, load_env, make_client, resolve  # noqa: E402
+from pycommon.signing import SignatureError, Verifier, load_private, load_public, sign  # noqa: E402
 
 
 def guarded(fn):
@@ -54,47 +70,54 @@ TARGET_TTL_S = 180.0   # on arrete de republier une cible apres 3 min sans nouve
 
 
 class MqttOut:
-    """Client MQTT paho (v1 ou v2) : reconnexion auto, abonnement cmd/# , file des commandes recues."""
+    """Client MQTT securise : TLS mutuel, messages signes, commandes verifiees, file des commandes recues."""
 
     def __init__(self, host, port, log):
         self.log = log
         self.connected = False
         self.commands = queue.SimpleQueue()   # (topic, texte) -> traite dans le thread ROS
-        try:
-            self.c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f'ros-bridge-{os.getpid()}')
-        except AttributeError:  # paho 1.x
-            self.c = mqtt.Client(client_id=f'ros-bridge-{os.getpid()}')
+        self.rejected = 0
+        env = load_env()
+        env['MQTT_HOST'], env['MQTT_PORT'] = host or env.get('MQTT_HOST', 'localhost'), str(port or env.get('MQTT_PORT', 8883))
+        self.key = load_private(resolve(env['ONA_SIGNING_KEY']))
+        self.verifier = Verifier({'cp': load_public(resolve(env['CP_VERIFY_KEY']))})
+        self.c = make_client(env, 'MQTT_ONA', 'ona-bridge')
         self.c.on_connect = self._on_connect
         self.c.on_disconnect = self._on_disconnect
         self.c.on_message = self._on_message
-        self.c.reconnect_delay_set(min_delay=1, max_delay=10)
-        self.c.connect_async(host, port, keepalive=30)
-        self.c.loop_start()
+        connect(self.c, env)
+        log.info(f"MQTT securise vers {env['MQTT_HOST']}:{env['MQTT_PORT']} (TLS mutuel + signatures Ed25519)")
 
-    def _on_connect(self, *args):
-        self.connected = True
-        self.c.subscribe('cmd/#', qos=0)
-        self.log.info('MQTT connecte (abonne a cmd/#)')
+    def _on_connect(self, client, userdata, flags, rc, props=None):
+        self.connected = not rc.is_failure
+        self.c.subscribe('cmd/#', qos=1)
+        self.log.info(f'MQTT connecte ({rc}), abonne a cmd/#')
 
     def _on_disconnect(self, *args):
         self.connected = False
-        self.log.warn('MQTT deconnecte (reconnexion auto)')
+        self.log.warn('MQTT deconnecte (reconnexion auto, messages QoS 1 gardes)')
 
     def _on_message(self, client, userdata, msg):
         try:
-            self.commands.put((msg.topic, msg.payload.decode('utf-8', 'replace')))
+            cmd = self.verifier.verify(msg.payload)
+        except SignatureError as e:
+            self.rejected += 1
+            self.log.error(f'COMMANDE REJETEE sur {msg.topic} ({e}) : non transmise aux robots')
+            return
+        try:
+            self.commands.put((msg.topic, json.dumps(cmd)))
         except Exception:  # noqa: BLE001
             pass
 
-    def publish(self, topic, payload):
-        self.c.publish(topic, json.dumps(payload), qos=0)
+    def publish(self, topic, payload, qos=1):
+        self.c.publish(topic, sign(self.key, 'ona', payload), qos=qos)
 
 
 class RosMqttBridge(Node):
     def __init__(self):
         super().__init__('ros_mqtt_bridge')
-        host = os.environ.get('MQTT_HOST', '192.168.190.1')
-        port = int(os.environ.get('MQTT_PORT', '1883'))
+        host = os.environ.get('MQTT_HOST')          # sinon : valeur du .env
+        port = os.environ.get('MQTT_PORT')
         self.robot_id = os.environ.get('ROBOT_ID', 'writer')
         self.out = MqttOut(host, port, self.get_logger())
         self.get_logger().info(f'Pont ROS2<->MQTT vers {host}:{port} (robot={self.robot_id})')
@@ -132,6 +155,10 @@ class RosMqttBridge(Node):
         self.create_timer(0.5, self.tick_telemetry)
         self.create_timer(1.0, self.tick_watchdog)
         self.create_timer(0.2, self.tick_commands)
+        self.create_timer(1.0, self.tick_heartbeat)
+        self.heartbeat_seq = 0
+        self.plan = []          # etapes restantes du plan envoye par le poste de commandement
+        self.plan_id = None
 
     # ---------- /ona/parsed_targets ----------
     @guarded
@@ -224,6 +251,8 @@ class RosMqttBridge(Node):
             self.out.publish(f"missions/{upd['id']}", upd)
             self.last_mission_pub = now
             self.get_logger().info(f"mission {upd['id']} -> {upd['status']}")
+            if upd['status'] == 'done' and self.plan:
+                self.next_plan_step(now)
             if upd['status'] == 'done' and upd['target']['beaconId']:
                 bid = upd['target']['beaconId']
                 self.emit_event({'key': f'beacon-{bid}', 'type': 'system', 'severity': 'info', 'now': now,
@@ -250,11 +279,45 @@ class RosMqttBridge(Node):
         self.out.publish(f"missions/{mission['id']}", mission)
         self.last_mission_pub = now
         self.exec_pub.publish(String(data=json.dumps(ros_cmd)))
-        self.get_logger().info(f"mission {mission['id']} : Executor -> {mission['target']['beaconId']}")
+        dest = mission['target']['beaconId'] or f"({mission['target']['pos']['x']:.1f}, {mission['target']['pos']['y']:.1f})"
+        self.get_logger().info(f"mission {mission['id']} : Executor -> {dest}")
         return True
+
+    def start_plan(self, payload, now):
+        """Plan du poste de commandement (ordre propose par l'IA, valide par l'operateur) :
+        remplace la mission en cours, puis les etapes s'enchainent a chaque mission terminee."""
+        items = [it for it in payload.get('items', []) if isinstance(it, dict) and isinstance(it.get('pos'), dict)]
+        if not items:
+            self.get_logger().warn('assign-plan ignore : aucune etape valide')
+            return
+        if self.missions.busy():
+            res = self.missions.cancel({}, now)
+            if res:
+                self.out.publish(f"missions/{res[0]['id']}", res[0])
+                self.exec_pub.publish(String(data=json.dumps(res[1])))
+        self.plan_id = payload.get('planId')
+        self.plan = items
+        self.get_logger().info(f"plan {self.plan_id} : {[it.get('id') for it in items]}")
+        self.next_plan_step(now)
+
+    def next_plan_step(self, now):
+        beacons = {k: v['payload'] for k, v in self.beacons.items()}
+        while self.plan:
+            it = self.plan.pop(0)
+            bid = it.get('beaconId') if it.get('beaconId') in beacons else None
+            pos = {'x': float(it['pos']['x']), 'y': float(it['pos']['y'])}
+            if self.start_mission({'beaconId': bid, 'target': {'pos': pos},
+                                   'objective': f"{self.plan_id or 'Plan'} : {it.get('id')}"}, beacons, now):
+                return
+
+    def tick_heartbeat(self):
+        self.heartbeat_seq += 1
+        self.out.publish('ona/heartbeat', {'timestamp': time.time(), 'seq': self.heartbeat_seq, 'source': 'ona'}, qos=0)
 
     def auto_dispatch(self):
         """Executor autonome : des qu'il est libre, il part vers la prochaine balise connue."""
+        if self.plan:
+            return  # un plan du poste de commandement est en cours : il a priorite
         bid = self.dispatch.next(self.missions.busy())
         if bid is None:
             return
@@ -295,14 +358,18 @@ class RosMqttBridge(Node):
         action, payload = parsed
         now = time.time()
         beacons = {k: v['payload'] for k, v in self.beacons.items()}
-        if action == 'assign-mission':
+        if action == 'assign-plan':
+            self.start_plan(payload, now)
+        elif action == 'assign-mission':
+            self.plan = []
             self.start_mission(payload, beacons, now)
         elif action == 'reset-map':
             self.reset_map()
         elif action == 'set-zone':
             self.set_zone(payload.get('polygon'))
         elif action == 'cancel-mission':
-            res = self.missions.cancel(payload, now)
+            self.plan = []
+            res = self.missions.cancel({}, now)
             if res:
                 mission, ros_cmd = res
                 self.out.publish(f"missions/{mission['id']}", mission)

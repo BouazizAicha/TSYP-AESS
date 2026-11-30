@@ -1,0 +1,3 @@
+# Dépendances Python : setup, données simulées, bridge ROS 2 -> MQTT, service IA
+paho-mqtt>=2.1,<3
+cryptography>=42

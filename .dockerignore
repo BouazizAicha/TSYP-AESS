@@ -1,0 +1,10 @@
+**/node_modules
+**/.next
+dashboard/out
+backend/dist
+.env
+secrets
+broker
+logs
+maps/tiles
+**/__pycache__

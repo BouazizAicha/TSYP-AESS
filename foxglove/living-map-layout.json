@@ -1,0 +1,63 @@
+{
+  "configById": {
+    "map!livingmap": {
+      "center": { "lat": 36.80665, "lon": 10.18175 },
+      "zoomLevel": 19,
+      "layer": "map",
+      "customTileUrl": "",
+      "disabledTopics": [],
+      "followTopic": "",
+      "topicColors": { "/viz/robots/writer/fix": "#2dccff", "/viz/robots/executor/fix": "#56f000" }
+    },
+    "RawMessages!targets": {
+      "topicPath": "/ona/parsed_targets",
+      "diffEnabled": false,
+      "diffMethod": "custom",
+      "diffTopicPath": "",
+      "showFullMessageForDiff": false
+    },
+    "RawMessages!missions": {
+      "topicPath": "/executor/mission",
+      "diffEnabled": false,
+      "diffMethod": "custom",
+      "diffTopicPath": "",
+      "showFullMessageForDiff": false
+    },
+    "DiagnosticSummary!status": {
+      "topicToRender": "/diagnostics",
+      "minLevel": 0,
+      "pinnedIds": [],
+      "hardwareIdFilter": "",
+      "sortByLevel": true
+    },
+    "RosOut!logs": {
+      "topicToRender": "/rosout",
+      "searchTerms": [],
+      "minLogLevel": 2
+    }
+  },
+  "globalVariables": {},
+  "userNodes": {},
+  "playbackConfig": { "speed": 1 },
+  "layout": {
+    "direction": "row",
+    "first": "map!livingmap",
+    "second": {
+      "direction": "column",
+      "first": "DiagnosticSummary!status",
+      "second": {
+        "direction": "column",
+        "first": {
+          "direction": "row",
+          "first": "RawMessages!targets",
+          "second": "RawMessages!missions",
+          "splitPercentage": 55
+        },
+        "second": "RosOut!logs",
+        "splitPercentage": 65
+      },
+      "splitPercentage": 40
+    },
+    "splitPercentage": 55
+  }
+}

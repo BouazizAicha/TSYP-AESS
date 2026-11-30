@@ -111,6 +111,9 @@ def convert_target(raw, now_epoch):
             'angleDeg': _num(u, 'angleDeg', default=_num(raw, 'orientation', 'angleDeg', default=0.0)),
         },
     }
+    et = raw.get('event_type', raw.get('eventType'))
+    if isinstance(et, str) and re.fullmatch(r'[a-z_]{1,32}', et):
+        payload['eventType'] = et   # phase 2 : type de la cible (victime, feu...) transmis a l'IA du poste
     return f'targets/{tid}', payload
 
 
@@ -258,6 +261,10 @@ def convert_beacon(raw, now_epoch):
     }
     event = None
     et = raw.get('event_type')
+    if isinstance(et, str) and re.fullmatch(r'[a-z_]{1,32}', et):
+        payload['eventType'] = et   # phase 2 : le poste de commandement classe aussi les balises
+        if raw.get('severity') in SEVERITIES:
+            payload['severity'] = raw['severity']
     if et in EVENT_TYPES:
         sev = raw.get('severity') if raw.get('severity') in SEVERITIES else 'warn'
         event = {'key': f'beacon-{bid}', 'type': et, 'severity': sev,

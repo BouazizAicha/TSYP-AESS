@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 660 480" preserveAspectRatio="none">
+<rect x="0" y="0" width="660" height="480" fill="#0b1219" fill-opacity="0.55"/>
+<polyline points="70,450 630,450 630,30 30,30 30,450" fill="none" stroke="#c9d3df" stroke-width="5" stroke-linecap="square" stroke-linejoin="miter"/>
+<polyline points="30,290 110,290" fill="none" stroke="#c9d3df" stroke-width="5" stroke-linecap="square" stroke-linejoin="miter"/>
+<polyline points="150,290 370,290" fill="none" stroke="#c9d3df" stroke-width="5" stroke-linecap="square" stroke-linejoin="miter"/>
+<polyline points="410,290 630,290" fill="none" stroke="#c9d3df" stroke-width="5" stroke-linecap="square" stroke-linejoin="miter"/>
+<polyline points="30,230 210,230" fill="none" stroke="#c9d3df" stroke-width="5" stroke-linecap="square" stroke-linejoin="miter"/>
+<polyline points="250,230 470,230" fill="none" stroke="#c9d3df" stroke-width="5" stroke-linecap="square" stroke-linejoin="miter"/>
+<polyline points="510,230 630,230" fill="none" stroke="#c9d3df" stroke-width="5" stroke-linecap="square" stroke-linejoin="miter"/>
+<polyline points="230,450 230,290" fill="none" stroke="#c9d3df" stroke-width="5" stroke-linecap="square" stroke-linejoin="miter"/>
+<polyline points="370,450 370,290" fill="none" stroke="#c9d3df" stroke-width="5" stroke-linecap="square" stroke-linejoin="miter"/>
+<polyline points="510,450 510,390" fill="none" stroke="#c9d3df" stroke-width="5" stroke-linecap="square" stroke-linejoin="miter"/>
+<polyline points="510,350 510,290" fill="none" stroke="#c9d3df" stroke-width="5" stroke-linecap="square" stroke-linejoin="miter"/>
+<polyline points="180,230 180,130" fill="none" stroke="#c9d3df" stroke-width="5" stroke-linecap="square" stroke-linejoin="miter"/>
+<polyline points="180,90 180,30" fill="none" stroke="#c9d3df" stroke-width="5" stroke-linecap="square" stroke-linejoin="miter"/>
+<polyline points="350,230 350,30" fill="none" stroke="#c9d3df" stroke-width="5" stroke-linecap="square" stroke-linejoin="miter"/>
+<polyline points="490,230 490,150" fill="none" stroke="#c9d3df" stroke-width="5" stroke-linecap="square" stroke-linejoin="miter"/>
+<polyline points="490,110 490,30" fill="none" stroke="#c9d3df" stroke-width="5" stroke-linecap="square" stroke-linejoin="miter"/>
+<text x="110" y="370" fill="#8fa3b8" font-family="sans-serif" font-size="18" text-anchor="middle">Hall</text>
+<text x="300" y="370" fill="#8fa3b8" font-family="sans-serif" font-size="18" text-anchor="middle">Salle technique</text>
+<text x="440" y="415" fill="#8fa3b8" font-family="sans-serif" font-size="18" text-anchor="middle">Stockage</text>
+<text x="570" y="370" fill="#8fa3b8" font-family="sans-serif" font-size="18" text-anchor="middle">Atelier</text>
+<text x="330" y="260" fill="#8fa3b8" font-family="sans-serif" font-size="18" text-anchor="middle">Couloir</text>
+<text x="100" y="150" fill="#8fa3b8" font-family="sans-serif" font-size="18" text-anchor="middle">Bureau A</text>
+<text x="260" y="110" fill="#8fa3b8" font-family="sans-serif" font-size="18" text-anchor="middle">Salle B</text>
+<text x="420" y="150" fill="#8fa3b8" font-family="sans-serif" font-size="18" text-anchor="middle">Laboratoire</text>
+<text x="560" y="70" fill="#8fa3b8" font-family="sans-serif" font-size="18" text-anchor="middle">Archives</text>
+<text x="50" y="469" fill="#ffffff" font-family="sans-serif" font-size="16" text-anchor="middle">Entrée</text>
+</svg>

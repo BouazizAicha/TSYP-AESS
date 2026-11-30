@@ -1,0 +1,97 @@
+{
+  "_comment": "Configuration partagée par le serveur (NestJS), l'IA (Python) et la visualisation Foxglove. Durées en secondes, distances en mètres. Types de la phase 1 (victim, hazard, obstacle) + types précis possibles (fire, gas, structural).",
+  "event_types": {
+    "victim": {
+      "label": "Victime",
+      "weight": 50,
+      "live_s": 30,
+      "lost_s": 120,
+      "half_life_s": 120,
+      "sigma_growth_m_per_min": 0.5,
+      "max_speed_m_s": 2.0
+    },
+    "fire": {
+      "label": "Feu",
+      "weight": 35,
+      "live_s": 10,
+      "lost_s": 45,
+      "half_life_s": 30,
+      "sigma_growth_m_per_min": 3.0,
+      "max_speed_m_s": 1.0
+    },
+    "gas": {
+      "label": "Gaz",
+      "weight": 30,
+      "live_s": 15,
+      "lost_s": 60,
+      "half_life_s": 45,
+      "sigma_growth_m_per_min": 4.0,
+      "max_speed_m_s": 3.0
+    },
+    "structural": {
+      "label": "Effondrement",
+      "weight": 20,
+      "live_s": 60,
+      "lost_s": 300,
+      "half_life_s": 600,
+      "sigma_growth_m_per_min": 0.0,
+      "max_speed_m_s": 0.5
+    },
+    "hazard": {
+      "label": "Danger",
+      "weight": 30,
+      "live_s": 15,
+      "lost_s": 60,
+      "half_life_s": 60,
+      "sigma_growth_m_per_min": 2.0,
+      "max_speed_m_s": 1.0
+    },
+    "obstacle": {
+      "label": "Obstacle",
+      "weight": 10,
+      "live_s": 60,
+      "lost_s": 300,
+      "half_life_s": 600,
+      "sigma_growth_m_per_min": 0.0,
+      "max_speed_m_s": 0.5
+    }
+  },
+  "default_type": {
+    "label": "Cible",
+    "weight": 15,
+    "live_s": 10,
+    "lost_s": 30,
+    "half_life_s": 60,
+    "sigma_growth_m_per_min": 1.0,
+    "max_speed_m_s": 2.0
+  },
+  "beacons": {
+    "_comment": "Une balise marque un lieu fixe : son information vieillit plus lentement qu'une cible suivie.",
+    "live_s": 300,
+    "lost_s": 1800,
+    "half_life_s": 900,
+    "default_sigma_m": 1.5,
+    "default_confidence": 0.9
+  },
+  "sigma_max_m": 50,
+  "robots": {
+    "live_s": 5,
+    "lost_s": 15
+  },
+  "link": {
+    "degraded_s": 3,
+    "lost_s": 8
+  },
+  "ai": {
+    "danger_radius_m": 15,
+    "mission_min_score": 40,
+    "mission_max_targets": 5,
+    "flag_ttl_s": 30,
+    "hazard_types": [
+      "fire",
+      "gas",
+      "structural",
+      "hazard"
+    ]
+  }
+}

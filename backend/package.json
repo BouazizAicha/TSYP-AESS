@@ -1,16 +1,32 @@
 {
-  "name": "living-map-backend",
-  "version": "0.1.0",
-  "type": "module",
-  "description": "Node.js app layer: MQTT -> normalize -> WebSocket",
+  "name": "living-map-cp-backend",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Serveur du poste de commandement : MQTT -> validation -> fraîcheur -> WebSocket sécurisé",
   "scripts": {
-    "start": "node src/index.js",
-    "dev": "node --watch src/index.js",
-    "sim": "node src/sim-publisher.js",
-    "test": "node --test test/normalize.test.js test/gateway.test.js test/ws.test.js test/mqtt-roundtrip.test.js test/sim-scenario.test.js"
+    "build": "nest build",
+    "start": "node dist/main.js",
+    "start:dev": "nest start --watch"
   },
   "dependencies": {
+    "@nestjs/common": "^11.1.0",
+    "@nestjs/core": "^11.1.0",
+    "@nestjs/jwt": "^11.0.0",
+    "@nestjs/platform-express": "^11.1.0",
+    "@nestjs/platform-socket.io": "^11.1.0",
+    "@nestjs/websockets": "^11.1.0",
+    "dotenv": "^16.4.5",
+    "helmet": "^8.0.0",
     "mqtt": "^5.10.0",
-    "ws": "^8.18.0"
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.1",
+    "socket.io": "^4.8.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@nestjs/cli": "^11.0.0",
+    "@types/express": "^5.0.0",
+    "@types/node": "^22.0.0",
+    "typescript": "^5.6.0"
   }
 }

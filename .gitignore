@@ -1,5 +1,33 @@
+# Secrets et fichiers générés par scripts/setup.py : ne jamais commiter
+.env
+secrets/
+broker/certs/
+broker/passwd
+broker/acl
+broker/mosquitto.conf
+broker/mosquitto.docker.conf
+broker/data/
+
+# Journaux
+logs/*
+!logs/.gitkeep
+
+# Node / Next.js
 node_modules/
-dist/
+backend/dist/
+dashboard/.next/
+dashboard/out/
+*.tsbuildinfo
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Tuiles téléchargées pour la carte hors ligne
+maps/tiles/
+ona-bundle/
+
 .DS_Store
 *.local
-.env
+.pytest_cache/

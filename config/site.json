@@ -1,0 +1,33 @@
+{
+  "_comment": "Site de l'intervention. anchor = point du repère local (0, 0) des robots, traduit en GPS par l'ONA. plan = image du plan du bâtiment posée sur la carte (facultatif).",
+  "name": "Démo TSYP14 : bâtiment simulé",
+  "anchor": {
+    "lat": 36.8065,
+    "lon": 10.1815,
+    "label": "Entrée du bâtiment : origine du repère local (0, 0)"
+  },
+  "map": {
+    "center": [
+      36.80665,
+      10.18175
+    ],
+    "zoom": 19,
+    "online_tiles": "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
+    "attribution": "© OpenStreetMap"
+  },
+  "plan": {
+    "image": "/maps/plan-demo.svg",
+    "bounds": [
+      [
+        36.8064731,
+        10.1814663
+      ],
+      [
+        36.8069042,
+        10.1822068
+      ]
+    ],
+    "opacity": 0.9,
+    "_comment": "Plan SIMULÉ pour la démo : remplacez par le vrai plan du bâtiment (voir maps/README.md)"
+  }
+}

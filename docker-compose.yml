@@ -1,18 +1,73 @@
+# Chaîne complète sécurisée : broker TLS, poste de commandement, IA, ROS 2 (simulateurs + bridge + Foxglove).
+# Avant le premier lancement :  pip install -r requirements.txt && python3 scripts/setup.py
+#   docker compose up -d --build      puis  https://localhost:3001   (identifiants : secrets/dashboard-credentials.txt)
 services:
   mosquitto:
     image: eclipse-mosquitto:2
-    ports: ["1883:1883"]
-    volumes: ["./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro"]
-  backend:
+    ports: ["8883:8883"]
+    volumes:
+      - ./broker:/config-src:ro
+      - mosquitto-data:/mosquitto/data
+    # Copie la config générée par setup.py avec les bons droits pour l'utilisateur mosquitto du conteneur
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        mkdir -p /mosquitto/config/certs &&
+        cp /config-src/mosquitto.docker.conf /config-src/passwd /config-src/acl /mosquitto/config/ &&
+        cp /config-src/certs/ca.crt /config-src/certs/server.crt /config-src/certs/server.key /mosquitto/config/certs/ &&
+        chown -R mosquitto:mosquitto /mosquitto/config /mosquitto/data &&
+        chmod 600 /mosquitto/config/passwd /mosquitto/config/acl /mosquitto/config/certs/server.key &&
+        exec /usr/sbin/mosquitto -c /mosquitto/config/mosquitto.docker.conf
+    restart: unless-stopped
+
+  cp:
     build: { context: ., dockerfile: backend/Dockerfile }
     environment:
-      MQTT_URL: mqtt://mosquitto:1883
-      WS_PORT: 4311
-    ports: ["4311:4311"]
+      MQTT_HOST: mosquitto
+    ports: ["3001:3001"]
+    volumes:
+      - ./.env:/app/.env:ro
+      - ./broker/certs:/app/broker/certs:ro
+      - ./secrets/keys/ona_verify.pem:/app/secrets/keys/ona_verify.pem:ro
+      - ./secrets/keys/cp_signing.pem:/app/secrets/keys/cp_signing.pem:ro
+      - ./config:/app/config:ro
+      - ./maps:/app/maps:ro
+      - ./logs:/app/logs
     depends_on: [mosquitto]
-  dashboard:
-    build: { context: ., dockerfile: dashboard/Dockerfile }
+    restart: unless-stopped
+
+  ai:
+    build: { context: ., dockerfile: ai/Dockerfile }
     environment:
-      VITE_WS_URL: ws://localhost:4311
-    ports: ["5173:5173"]
-    depends_on: [backend]
+      MQTT_HOST: mosquitto
+    volumes:
+      - ./.env:/app/.env:ro
+      - ./broker/certs/ca.crt:/app/broker/certs/ca.crt:ro
+      - ./broker/certs/clients/cp_ai.crt:/app/broker/certs/clients/cp_ai.crt:ro
+      - ./broker/certs/clients/cp_ai.key:/app/broker/certs/clients/cp_ai.key:ro
+      - ./secrets/keys/ona_verify.pem:/app/secrets/keys/ona_verify.pem:ro
+      - ./config:/app/config:ro
+    depends_on: [mosquitto]
+    restart: unless-stopped
+
+  ros:
+    build: ./ros2
+    environment:
+      MQTT_HOST: mosquitto
+      MQTT_PORT: "8883"
+      SIM_ONA: "1"          # 0 quand la Team 1 publie les vraies cibles
+      FOXGLOVE_TLS: "1"     # 0 pour ws:// sans TLS (débogage)
+    ports: ["8765:8765"]
+    volumes:
+      - ./.env:/app/.env:ro
+      - ./pycommon:/app/pycommon:ro
+      - ./config:/app/config:ro
+      - ./broker/certs:/app/broker/certs:ro
+      - ./secrets/keys/ona_signing.pem:/app/secrets/keys/ona_signing.pem:ro
+      - ./secrets/keys/cp_verify.pem:/app/secrets/keys/cp_verify.pem:ro
+    depends_on: [mosquitto]
+    restart: unless-stopped
+
+volumes:
+  mosquitto-data: {}

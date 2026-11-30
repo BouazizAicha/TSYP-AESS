@@ -1,0 +1,228 @@
+"""Moteur d'aide à la décision du poste de commandement : règles explicables.
+
+Trois fonctions :
+  1. un score de priorité par cible (0 à 100), décomposé en contributions lisibles ;
+  2. une proposition de mission pour l'Executor (ordre de visite des victimes) ;
+  3. le signalement des données incohérentes (saut de position, horodatage suspect).
+
+Pourquoi des règles et pas un modèle appris : nous n'avons pas de données réelles pour
+entraîner un modèle, et chaque score doit pouvoir s'expliquer exactement. La somme des
+contributions affichées EST le score (principe « exactitude de l'explication », NIST IR 8312).
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+
+REQUIRED = ("target_id", "event_type", "timestamp", "latitude", "longitude", "confidence")
+
+
+def distance_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    k = 111_320.0
+    dx = (lon2 - lon1) * k * math.cos(math.radians((lat1 + lat2) / 2))
+    dy = (lat2 - lat1) * k
+    return math.hypot(dx, dy)
+
+
+@dataclass
+class Report:
+    target_id: str
+    event_type: str
+    timestamp: float
+    lat: float
+    lon: float
+    confidence: float
+    sigma: float
+    kind: str = "target"      # "target" (cible suivie) ou "beacon" (balise déposée par le Writer)
+    lost: bool = False        # cible marquée perdue par l'ONA, ou balise expirée
+
+    @classmethod
+    def from_msg(cls, m: dict) -> "Report":
+        return cls(
+            target_id=str(m["target_id"]),
+            event_type=str(m["event_type"]),
+            timestamp=float(m["timestamp"]),
+            lat=float(m["latitude"]),
+            lon=float(m["longitude"]),
+            confidence=min(1.0, max(0.0, float(m["confidence"]))),
+            sigma=max(float(m.get("sigma_x", 0) or 0), float(m.get("sigma_y", 0) or 0)),
+            kind=str(m.get("kind", "target")),
+            lost=bool(m.get("lost", False)),
+        )
+
+
+@dataclass
+class Track:
+    report: Report
+    outlier: Report | None = None
+    flags: list[tuple[float, str]] = field(default_factory=list)  # (expire_at, texte)
+
+
+class DecisionEngine:
+    def __init__(self, cfg: dict):
+        self.cfg = cfg
+        self.types: dict = cfg["event_types"]
+        self.ai: dict = cfg["ai"]
+        self.default: dict = cfg.get("default_type", {"label": "Cible", "weight": 15, "live_s": 10, "lost_s": 30,
+                                                       "half_life_s": 60, "sigma_growth_m_per_min": 1.0,
+                                                       "max_speed_m_s": 2.0})
+        self.beacons: dict = cfg.get("beacons", {"live_s": 300, "lost_s": 1800, "half_life_s": 900})
+        self.sigma_max: float = cfg.get("sigma_max_m", 50)
+        self.hazards = set(self.ai.get("hazard_types", ["fire", "gas", "structural", "hazard"]))
+        self.tracks: dict[str, Track] = {}
+
+    # ------------------------------------------------------------------ ingestion + incohérences
+    def ingest(self, msg: dict, now: float) -> None:
+        if not all(k in msg for k in REQUIRED):
+            return
+        try:
+            r = Report.from_msg(msg)
+        except (TypeError, ValueError):
+            return
+        ttl = self.ai["flag_ttl_s"]
+        track = self.tracks.get(r.target_id)
+        if track is None:
+            self.tracks[r.target_id] = track = Track(report=r)
+            if r.timestamp > now + 5:
+                track.flags.append((now + ttl, "Horodatage dans le futur : horloges à vérifier"))
+            return
+
+        prev = track.report
+        if r.timestamp > now + 5:
+            track.flags.append((now + ttl, "Horodatage dans le futur : horloges à vérifier"))
+        if r.timestamp < prev.timestamp:
+            track.flags.append((now + ttl, "Message plus ancien que le précédent : rejeu possible"))
+            return
+
+        dt = max(r.timestamp - prev.timestamp, 1e-3)
+        d = distance_m(prev.lat, prev.lon, r.lat, r.lon)
+        vmax = self.types.get(r.event_type, self.default).get("max_speed_m_s", 2.0)
+        tolerance = 2 * max(prev.sigma, r.sigma, 1.0)
+        if d > tolerance and d / dt > vmax:
+            # Saut impossible : on garde l'ancienne position, sauf si le message suivant confirme le saut
+            if track.outlier and distance_m(track.outlier.lat, track.outlier.lon, r.lat, r.lon) <= tolerance:
+                track.report, track.outlier = r, None
+                track.flags.append((now + ttl, f"Déplacement confirmé de {d:.0f} m : position mise à jour"))
+            else:
+                track.outlier = r
+                track.flags.append((now + ttl,
+                                    f"Saut de position de {d:.0f} m en {dt:.0f} s (max {vmax:g} m/s) : message écarté"))
+            return
+        track.report, track.outlier = r, None
+
+    # ------------------------------------------------------------------ évaluation
+    def _status(self, r: Report, age: float) -> str:
+        if r.lost:
+            return "LOST"
+        t = self.beacons if r.kind == "beacon" else self.types.get(r.event_type, self.default)
+        return "LIVE" if age < t["live_s"] else "STALE" if age < t["lost_s"] else "LOST"
+
+    def evaluate(self, now: float) -> dict:
+        radius = self.ai["danger_radius_m"]
+        rows = []
+        for tid, tr in self.tracks.items():
+            tr.flags = [(exp, txt) for exp, txt in tr.flags if exp > now]
+            r = tr.report
+            age = max(0.0, now - r.timestamp)
+            t = self.types.get(r.event_type)
+            status = self._status(r, age)
+            rows.append({"tr": tr, "r": r, "age": age, "t": t, "status": status})
+
+        active = [x for x in rows if x["status"] != "LOST"]
+        results = []
+        for x in rows:
+            r, t, age, status, tr = x["r"], x["t"], x["age"], x["status"], x["tr"]
+            label = (t or self.default)["label"]
+            contribs: list[dict] = []
+            limits: list[str] = []
+
+            weight = (t or self.default)["weight"]
+            contribs.append({"factor": "type", "label": f"Type : {label.lower()}", "points": weight})
+
+            half_life = self.beacons["half_life_s"] if r.kind == "beacon" else (t or self.default)["half_life_s"]
+            conf_eff = r.confidence * 0.5 ** (age / half_life)
+            contribs.append({"factor": "confidence",
+                             "label": f"Confiance {conf_eff:.2f} après vieillissement (initiale {r.confidence:.2f})",
+                             "points": round(20 * conf_eff, 1)})
+
+            fresh = {"LIVE": (10, "récente"), "STALE": (0, "vieillissante"), "LOST": (-20, "perdue")}[status]
+            contribs.append({"factor": "freshness", "label": f"Information {fresh[1]} ({age:.0f} s)",
+                             "points": fresh[0]})
+
+            growth = (t or self.default)["sigma_growth_m_per_min"]
+            sigma_eff = min(self.sigma_max, r.sigma + growth * age / 60)
+            contribs.append({"factor": "uncertainty", "label": f"Incertitude de position ±{sigma_eff:.0f} m",
+                             "points": -round(10 * min(1.0, sigma_eff / 25), 1)})
+
+            if status != "LOST":
+                if r.event_type == "victim":
+                    near = self._nearest(r, [a for a in active if a["r"].event_type in self.hazards])
+                    if near and near[1] <= radius:
+                        contribs.append({"factor": "proximity",
+                                         "label": f"Proche d'un danger : {near[0]} à {near[1]:.0f} m",
+                                         "points": 15})
+                elif r.event_type in self.hazards:
+                    near = self._nearest(r, [a for a in active if a["r"].event_type == "victim"])
+                    if near and near[1] <= radius:
+                        contribs.append({"factor": "proximity",
+                                         "label": f"Menace une victime : {near[0]} à {near[1]:.0f} m",
+                                         "points": 10})
+
+            flags = [txt for _, txt in tr.flags]
+            if flags:
+                contribs.append({"factor": "coherence", "label": "Donnée incohérente à vérifier", "points": -10})
+                limits.append("Incohérence signalée : vérifier avant d'agir")
+            if status == "LOST":
+                limits.append("Donnée trop ancienne : position probablement périmée")
+            if r.confidence < 0.5:
+                limits.append(f"Détection peu sûre (confiance initiale {r.confidence:.2f}) : à confirmer")
+            if t is None:
+                limits.append("Type d'événement inconnu : poids par défaut (à préciser par l'ONA)")
+
+            total = sum(c["points"] for c in contribs)
+            if total < 0:
+                limits.append("Score négatif ramené à 0")
+            score = round(max(0.0, total), 1)
+            level = "off" if status == "LOST" else (
+                "critical" if score >= 70 else "serious" if score >= 50 else "caution" if score >= 30 else "normal")
+            results.append({
+                "target_id": r.target_id, "kind": r.kind, "event_type": r.event_type, "status": status,
+                "score": score, "level": level,
+                "contributions": sorted(contribs, key=lambda c: -abs(c["points"])),
+                "flags": flags, "limits": limits,
+            })
+
+        results.sort(key=lambda z: -z["score"])
+        for i, z in enumerate(results, 1):
+            z["rank"] = i
+
+        candidates = [z for z in results if z["event_type"] == "victim" and z["status"] != "LOST"
+                      and z["score"] >= self.ai["mission_min_score"]][: self.ai["mission_max_targets"]]
+        return {
+            "model": "regles-v1",
+            "generated_at": now,
+            "targets": results,
+            "mission_proposal": {
+                "target_ids": [z["target_id"] for z in candidates],
+                "rationale": (f"Victimes actives triées par score décroissant (seuil {self.ai['mission_min_score']}, "
+                              f"{self.ai['mission_max_targets']} au plus). Cibles perdues exclues. "
+                              "L'opérateur valide ou modifie avant l'envoi."),
+            },
+            "global_factors": [
+                {"factor": "type", "label": "Type d'événement", "range": "+20 à +50"},
+                {"factor": "confidence", "label": "Confiance après vieillissement", "range": "0 à +20"},
+                {"factor": "freshness", "label": "Fraîcheur de l'information", "range": "-20 à +10"},
+                {"factor": "uncertainty", "label": "Incertitude de position", "range": "-10 à 0"},
+                {"factor": "proximity", "label": "Proximité victime / danger", "range": "0 à +15"},
+                {"factor": "coherence", "label": "Incohérence détectée", "range": "-10 à 0"},
+            ],
+        }
+
+    @staticmethod
+    def _nearest(r: Report, others: list[dict]) -> tuple[str, float] | None:
+        best = None
+        for o in others:
+            d = distance_m(r.lat, r.lon, o["r"].lat, o["r"].lon)
+            if best is None or d < best[1]:
+                best = (o["r"].target_id, d)
+        return best
