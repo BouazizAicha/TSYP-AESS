@@ -11,7 +11,7 @@ from datetime import datetime
 from .env import ROOT
 
 R_EARTH = 6378137.0
-_site = json.loads((ROOT / "config" / "site.json").read_text()) if (ROOT / "config" / "site.json").exists() else {}
+_site = json.loads((ROOT / "config" / "site.json").read_text(encoding="utf-8")) if (ROOT / "config" / "site.json").exists() else {}
 ANCHOR_LAT = float(_site.get("anchor", {}).get("lat", 36.8065))
 ANCHOR_LON = float(_site.get("anchor", {}).get("lon", 10.1815))
 

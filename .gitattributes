@@ -1,0 +1,4 @@
+# Fichiers Windows : fins de ligne CRLF ; scripts shell : LF
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+*.sh text eol=lf

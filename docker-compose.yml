@@ -1,6 +1,8 @@
-# Chaîne complète sécurisée : broker TLS, poste de commandement, IA, ROS 2 (simulateurs + bridge + Foxglove).
-# Avant le premier lancement :  pip install -r requirements.txt && python3 scripts/setup.py
-#   docker compose up -d --build      puis  https://localhost:3001   (identifiants : secrets/dashboard-credentials.txt)
+# Chaîne complète sécurisée : broker TLS, poste de commandement, IA, et une source de données :
+#   profil "sim" : ONA simulée légère (démarre en ~1 min, pas de ROS)          -> DEMARRER.bat
+#   profil "ros" : ROS 2 complet (simulateurs, bridge, Foxglove ; 15 min au 1er lancement) -> DEMARRER-AVEC-ROS.bat
+# Les lanceurs font tout (secrets, certificat, démarrage). À la main :
+#   python3 scripts/setup.py && docker compose --profile sim up -d --build   puis  https://localhost:3001
 services:
   mosquitto:
     image: eclipse-mosquitto:2
@@ -51,8 +53,26 @@ services:
     depends_on: [mosquitto]
     restart: unless-stopped
 
+  sim:
+    build: { context: ., dockerfile: ai/Dockerfile }
+    command: ["python", "mock/mock_ona.py", "--quiet"]
+    profiles: ["sim"]
+    environment:
+      MQTT_HOST: mosquitto
+    volumes:
+      - ./.env:/app/.env:ro
+      - ./broker/certs/ca.crt:/app/broker/certs/ca.crt:ro
+      - ./broker/certs/clients/ona_bridge.crt:/app/broker/certs/clients/ona_bridge.crt:ro
+      - ./broker/certs/clients/ona_bridge.key:/app/broker/certs/clients/ona_bridge.key:ro
+      - ./secrets/keys/ona_signing.pem:/app/secrets/keys/ona_signing.pem:ro
+      - ./secrets/keys/cp_verify.pem:/app/secrets/keys/cp_verify.pem:ro
+      - ./config:/app/config:ro
+    depends_on: [mosquitto]
+    restart: unless-stopped
+
   ros:
     build: ./ros2
+    profiles: ["ros"]
     environment:
       MQTT_HOST: mosquitto
       MQTT_PORT: "8883"

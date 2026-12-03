@@ -7,7 +7,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from scoring import DecisionEngine  # noqa: E402
 
-CFG = json.loads((Path(__file__).resolve().parent.parent / "config" / "event-types.json").read_text())
+CFG = json.loads((Path(__file__).resolve().parent.parent / "config" / "event-types.json").read_text(encoding="utf-8"))
 LAT, LON = 36.8065, 10.1815
 M = 1 / 111_320  # un mètre en degrés de latitude
 

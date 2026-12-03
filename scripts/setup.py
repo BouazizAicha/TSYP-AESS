@@ -117,6 +117,11 @@ def local_names() -> tuple[set[str], set[str]]:
     return dns, ips
 
 
+def wtext(path: Path, text: str) -> None:
+    """Écrit en UTF-8 avec des fins de ligne LF, aussi sous Windows (lus ensuite par Docker et Linux)."""
+    path.write_bytes(text.encode("utf-8"))
+
+
 def private(path: Path) -> None:
     try:
         path.chmod(0o600)
@@ -197,6 +202,57 @@ def make_certs(extra_hosts: list[str]) -> None:
     print(f"  certificats clients : {', '.join(MQTT_USERS)}")
 
 
+def renew_server_cert(hosts: list[str]) -> None:
+    """Ajoute des noms ou adresses au certificat du broker (même autorité : rien à réinstaller ailleurs).
+
+    Utile quand l'ONA tourne sur une autre machine (VM Ubuntu) et se connecte avec l'adresse IP du PC.
+    Ne fait rien si tout est déjà couvert.
+    """
+    ca_key = serialization.load_pem_private_key((SECRETS / "ca.key").read_bytes(), password=None)
+    ca_cert = x509.load_pem_x509_certificate((CERTS / "ca.crt").read_bytes())
+    old = x509.load_pem_x509_certificate((CERTS / "server.crt").read_bytes())
+    try:
+        old_san = old.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+        dns = set(old_san.get_values_for_type(x509.DNSName))
+        ips = {str(i) for i in old_san.get_values_for_type(x509.IPAddress)}
+    except x509.ExtensionNotFound:
+        dns, ips = local_names()
+    wanted_dns, wanted_ips = set(), set()
+    for h in hosts:
+        try:
+            wanted_ips.add(str(ipaddress.ip_address(h)))
+        except ValueError:
+            wanted_dns.add(h)
+    if wanted_dns <= dns and wanted_ips <= ips:
+        print(f"  certificat du broker déjà valable pour : {', '.join(sorted(wanted_dns | wanted_ips))}")
+        return
+    dns |= wanted_dns
+    ips |= wanted_ips
+    now = dt.datetime.now(dt.timezone.utc)
+    key = ec.generate_private_key(ec.SECP256R1())
+    san = [x509.DNSName(d) for d in sorted(dns)] + [x509.IPAddress(ipaddress.ip_address(i)) for i in sorted(ips)]
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(old.subject).issuer_name(ca_cert.subject)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - dt.timedelta(minutes=5))
+        .not_valid_after(min(now + dt.timedelta(days=365), ca_cert.not_valid_after_utc))
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+        .add_extension(x509.KeyUsage(digital_signature=True, key_encipherment=False, key_cert_sign=False,
+                                     crl_sign=False, content_commitment=False, data_encipherment=False,
+                                     key_agreement=True, encipher_only=False, decipher_only=False), critical=True)
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False)
+        .add_extension(x509.SubjectAlternativeName(san), critical=False)
+        .sign(ca_key, hashes.SHA256())
+    )
+    write_key(CERTS / "server.key", key)
+    (CERTS / "server.crt").write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    print(f"  certificat du broker renouvelé, valable pour : {', '.join(sorted(dns) + sorted(ips))}")
+
+
 def make_signing_keys() -> None:
     KEYS.mkdir(parents=True, exist_ok=True)
     for name in ("ona", "cp"):
@@ -212,7 +268,7 @@ def export_ona(dest: Path) -> None:
     env_path = ROOT / ".env"
     if not env_path.exists():
         sys.exit("Lancez d'abord  python3 scripts/setup.py")
-    env = dict(line.split("=", 1) for line in env_path.read_text().splitlines() if "=" in line and not line.startswith("#"))
+    env = dict(line.split("=", 1) for line in env_path.read_bytes().decode("utf-8", errors="replace").splitlines() if "=" in line and not line.startswith("#"))
     keep = ["MQTT_HOST", "MQTT_PORT", "MQTT_CA", "MQTT_ONA_USER", "MQTT_ONA_PASSWORD", "MQTT_ONA_CERT", "MQTT_ONA_KEY",
             "ONA_SIGNING_KEY", "CP_VERIFY_KEY", "REQUIRE_SIGNATURES", "TLS_CERT", "TLS_KEY"]
     dest.mkdir(parents=True, exist_ok=True)
@@ -225,7 +281,7 @@ def export_ona(dest: Path) -> None:
     lines = ["# Paquet ONA généré par scripts/setup.py --export-ona : à copier à la racine du dépôt sur la VM ROS 2",
              "# MQTT_HOST doit pointer vers la machine du broker (IP du poste de commandement)"]
     lines += [f"{k}={env[k]}" for k in keep if k in env]
-    (dest / ".env").write_text("\n".join(lines) + "\n")
+    wtext(dest / ".env", "\n".join(lines) + "\n")
     private(dest / ".env")
     print(f"Paquet ONA écrit dans {dest} : copiez son contenu à la racine du dépôt sur la machine de l'ONA,")
     print("puis remplacez MQTT_HOST par l'adresse du poste de commandement dans son .env.")
@@ -240,7 +296,13 @@ def main() -> None:
     ap.add_argument("--observer-password", help="mot de passe de l'observateur (sinon aléatoire)")
     ap.add_argument("--export-ona", metavar="DOSSIER", help="exporte le paquet minimal pour la machine de l'ONA")
     ap.add_argument("--force", action="store_true", help="écrase une installation existante")
+    ap.add_argument("--add-hosts", action="store_true",
+                    help="ajoute seulement les --host au certificat du broker (installation existante)")
     args = ap.parse_args()
+
+    if args.add_hosts:
+        renew_server_cert(args.host)
+        return
 
     if args.export_ona:
         export_ona(Path(args.export_ona).resolve())
@@ -261,14 +323,14 @@ def main() -> None:
 
     print("3/5 Comptes MQTT et droits par topic")
     mqtt_pw = {u: secrets.token_urlsafe(24) for u in MQTT_USERS}
-    (BROKER / "passwd").write_text("".join(f"{u}:{mosquitto_hash(p)}\n" for u, p in mqtt_pw.items()))
-    (BROKER / "acl").write_text(ACL)
+    wtext(BROKER / "passwd", "".join(f"{u}:{mosquitto_hash(p)}\n" for u, p in mqtt_pw.items()))
+    wtext(BROKER / "acl", ACL)
     private(BROKER / "passwd")
     private(BROKER / "acl")
 
     print("4/5 Configuration Mosquitto")
     p = lambda path: Path(path).resolve().as_posix()  # noqa: E731
-    (BROKER / "mosquitto.conf").write_text(f"""# Généré par scripts/setup.py pour cette machine
+    wtext(BROKER / "mosquitto.conf", f"""# Généré par scripts/setup.py pour cette machine
 per_listener_settings false
 allow_anonymous false
 password_file {p(BROKER / 'passwd')}
@@ -298,7 +360,7 @@ tls_version tlsv1.2
 """)
 
     # Variante pour docker-compose : mêmes fichiers, montés dans /mosquitto/config
-    (BROKER / "mosquitto.docker.conf").write_text(f"""# Généré par scripts/setup.py pour docker-compose
+    wtext(BROKER / "mosquitto.docker.conf", f"""# Généré par scripts/setup.py pour docker-compose
 per_listener_settings false
 allow_anonymous false
 password_file /mosquitto/config/passwd
@@ -348,11 +410,11 @@ tls_version tlsv1.2
         "TLS_KEY=broker/certs/server.key",
         "CORS_ORIGINS=http://localhost:3000",
     ]
-    env_path.write_text("\n".join(lines) + "\n")
+    wtext(env_path, "\n".join(lines) + "\n")
     private(env_path)
 
     creds = SECRETS / "dashboard-credentials.txt"
-    creds.write_text(f"operateur   : {op_pw}\nobservateur : {obs_pw}\n")
+    wtext(creds, f"operateur   : {op_pw}\nobservateur : {obs_pw}\n")
     private(creds)
     print("\nInstallation terminée.")
     print(f"  Identifiants du dashboard (aussi dans {creds.relative_to(ROOT)}) :")

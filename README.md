@@ -9,31 +9,41 @@ l'Executor et lui envoie sa mission via l'ONA. En phase 2, toute la chaîne est 
 
 ![Dashboard pendant une mission](docs/img/capture-mission.png)
 
-## Démarrage rapide
+## Démarrage (Windows) : un double-clic
 
-```bash
-pip install -r requirements.txt
-python3 scripts/setup.py --host <IP de la VM>      # certificats, clés, mots de passe (rien n'est commité)
-docker compose up -d --build                        # broker + poste + IA + ROS 2 (premier build ≈ 15 min)
-```
+Seul prérequis : **Docker Desktop** lancé.
+
+| Fichier | Ce qu'il fait |
+|---|---|
+| **`DEMARRER.bat`** | poste de commandement + simulation légère (pas de ROS). Prêt en 2 à 3 minutes la première fois |
+| **`DEMARRER-AVEC-ROS.bat`** | poste de commandement + ROS 2 complet (simulateurs de la phase 1, bridge, Foxglove). 15 minutes la première fois |
+| **`DEMARRER-AVEC-VM.bat`** | poste de commandement seul ; les données viennent de **votre VM Ubuntu ROS 2** (voir ci-dessous) |
+| **`ARRETER.bat`** | arrête tout |
+
+Le lanceur crée les certificats et les mots de passe la première fois, installe le certificat dans Windows
+(une confirmation, ensuite plus aucun avertissement dans Chrome, Edge ou Foxglove), démarre Docker, attend que
+tout soit prêt, **affiche les identifiants** et ouvre https://localhost:3001. En cas de problème, il crée un
+fichier `diagnostic.txt` à envoyer.
 
 | Quoi | Où |
 |---|---|
-| Dashboard du poste de commandement | https://localhost:3001 (identifiants : `secrets/dashboard-credentials.txt`) |
-| Foxglove (débogage ROS 2) | `wss://localhost:8765`, layouts dans `foxglove/` ([docs/FOXGLOVE.md](docs/FOXGLOVE.md)) |
+| Dashboard | https://localhost:3001 |
+| Foxglove (avec ROS) | `wss://localhost:8765`, layouts dans `foxglove/` ([docs/FOXGLOVE.md](docs/FOXGLOVE.md)) |
 | Broker MQTT | `localhost:8883` (TLS mutuel) |
 
-Importez `broker/certs/ca.crt` dans le navigateur ou le système pour éviter l'avertissement de certificat.
+### Avec une VM Ubuntu + ROS 2 Humble
 
-Sans Docker, sur le PC du poste (avec Mosquitto installé), et données simulées MQTT au lieu de ROS 2 :
+1. Sur Windows : double-clic sur **`DEMARRER-AVEC-VM.bat`** (la première fois, il crée aussi les secrets).
+2. Copiez **tout** le dossier `TSYP-AESS` sur la VM (avec `.env`, `secrets/`, `broker/` : ils ne sont pas dans Git).
+3. Sur la VM, dans ce dossier : `bash DEMARRER-VM.sh`.
 
-```bash
-(cd backend && npm ci && npm run build) && (cd dashboard && npm ci && npm run build)
-scripts/start-demo.sh        # broker + serveur + IA + ONA simulée ;  MOCK=0 pour utiliser le vrai bridge ROS 2
-scripts/stop-demo.sh
-```
+Le script installe ce qui manque, trouve le PC tout seul, teste la connexion sécurisée (et dit quoi faire si
+elle échoue), puis lance ROS 2 : simulateurs de la phase 1, bridge sécurisé, Foxglove. Variantes :
+`bash DEMARRER-VM.sh 192.168.56.1` (adresse du PC donnée à la main), `bash DEMARRER-VM.sh --reels`
+(sans simulateurs, avec les vraies données de la Team 1).
 
-Sur la VM ROS 2 de l'ONA : voir [docs/FOXGLOVE.md](docs/FOXGLOVE.md) (`ros2 launch ros2/launch/ona_stack.launch.py`).
+Sous Linux / macOS : `pip install -r requirements.txt && python3 scripts/setup.py`, puis
+`docker compose --profile sim up -d --build` (ou `--profile ros`). Sans Docker : `scripts/start-demo.sh`.
 
 ## Ce que fait le poste de commandement
 

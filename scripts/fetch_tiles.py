@@ -36,7 +36,7 @@ def tile_xy(lat: float, lon: float, z: int) -> tuple[int, int]:
 
 
 def main() -> None:
-    site = json.loads((ROOT / "config" / "site.json").read_text())
+    site = json.loads((ROOT / "config" / "site.json").read_text(encoding="utf-8"))
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--radius", type=float, default=250, help="rayon autour du point d'ancrage (m)")
     ap.add_argument("--zoom-min", type=int, default=16)
@@ -77,7 +77,7 @@ def main() -> None:
         path.write_bytes(data)
         done += 1
         time.sleep(0.3)
-    (OUT / "manifest.json").write_text(json.dumps({
+    (OUT / "manifest.json").write_text(encoding="utf-8", data=json.dumps({
         "attribution": args.attribution, "min_zoom": args.zoom_min, "max_zoom": args.zoom_max,
         "center": [lat, lon], "radius_m": args.radius, "tiles": len(jobs),
         "downloaded_at": time.strftime("%Y-%m-%d %H:%M:%S"),

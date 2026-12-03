@@ -131,7 +131,7 @@ export default function Dashboard({ token, user, onLogout }: Props) {
             icon="mission"
             status={robotLevel(executor)}
             label="Executor"
-            sublabel={executor ? (executor.status === 'LOST' ? 'perdu' : robotState(executor.state).text) : 'pas encore connecté'}
+            sublabel={executor ? (executor.status === 'LOST' ? 'perdu' : robotState(executor.state).text) : 'absent'}
             size="small"
           />
           <RuxMonitoringIcon

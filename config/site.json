@@ -12,8 +12,8 @@
       10.18175
     ],
     "zoom": 19,
-    "online_tiles": "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
-    "attribution": "© OpenStreetMap"
+    "online_tiles": "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+    "attribution": "© OpenStreetMap contributors"
   },
   "plan": {
     "image": "/maps/plan-demo.svg",

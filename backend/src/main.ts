@@ -22,13 +22,15 @@ async function bootstrap() {
           // Next.js (export statique) injecte des scripts en ligne
           'script-src': ["'self'", "'unsafe-inline'"],
           'style-src': ["'self'", "'unsafe-inline'"],
-          'img-src': ["'self'", 'data:', 'https://*.tile.openstreetmap.org'],
+          'img-src': ["'self'", 'data:', 'https://tile.openstreetmap.org', 'https://*.tile.openstreetmap.org'],
           'connect-src': ["'self'", 'ws:', 'wss:'],
           'font-src': ["'self'", 'data:'],
           'upgrade-insecure-requests': null,
         },
       },
       hsts: false,
+      // OpenStreetMap refuse les tuiles demandées sans en-tête Referer (helmet met « no-referrer » par défaut)
+      referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
     }),
   );
   app.enableCors({ origin: settings.corsOrigins.length ? settings.corsOrigins : false });

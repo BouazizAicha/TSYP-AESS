@@ -11,12 +11,21 @@ import paho.mqtt.client as mqtt
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def read_text(path: Path) -> str:
+    """Lit un fichier texte UTF-8, ou Windows (cp1252) s'il a été écrit par Python sous Windows."""
+    raw = Path(path).read_bytes()
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return raw.decode("cp1252", errors="replace")
+
+
 def load_env(path: Path | None = None) -> dict[str, str]:
     path = path or ROOT / ".env"
     if not path.exists():
         raise SystemExit("Fichier .env introuvable : lancez d'abord  python3 scripts/setup.py")
     env: dict[str, str] = {}
-    for line in path.read_text().splitlines():
+    for line in read_text(path).splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
@@ -31,7 +40,7 @@ def load_env(path: Path | None = None) -> dict[str, str]:
 
 
 def load_config() -> dict:
-    return json.loads((ROOT / "config" / "event-types.json").read_text())
+    return json.loads((ROOT / "config" / "event-types.json").read_text(encoding="utf-8"))
 
 
 def resolve(path: str) -> str:

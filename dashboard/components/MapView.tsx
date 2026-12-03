@@ -58,6 +58,7 @@ function robotIcon(r: RobotView): string {
 }
 
 export default function MapView({ targets, robots, aiById, selected, onSelect, site }: Props) {
+  const waiting = targets.length === 0 && robots.length === 0;
   const divRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
   const layersRef = useRef(new Map<string, Layer>());
@@ -102,17 +103,20 @@ export default function MapView({ targets, robots, aiById, selected, onSelect, s
         if (res.ok) {
           const m = await res.json();
           bases['Carte hors ligne'] = L.tileLayer(`${base}/maps/tiles/{z}/{x}/{y}.png`, {
-            minZoom: 3, maxZoom: 21, maxNativeZoom: m.max_zoom ?? 19, attribution: m.attribution ?? '© OpenStreetMap',
+            minZoom: 3, maxZoom: 21, maxNativeZoom: m.max_zoom ?? 19, attribution: m.attribution ?? '© OpenStreetMap contributors',
           });
         }
       } catch {
         /* pas de tuiles locales */
       }
       if (cancelled) return;
-      bases['Carte en ligne'] = L.tileLayer(site?.map?.online_tiles ?? 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        maxZoom: 21, maxNativeZoom: 19, attribution: site?.map?.attribution ?? '© OpenStreetMap',
+      // Par défaut : le plan du bâtiment sur fond neutre, sans internet. La carte en ligne reste au choix.
+      bases['Plan seul (hors ligne)'] = L.layerGroup();
+      bases['Carte en ligne'] = L.tileLayer(site?.map?.online_tiles ?? 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        maxZoom: 21, maxNativeZoom: 19, attribution: site?.map?.attribution ?? '© OpenStreetMap contributors',
+        // Politique d'usage OSM : la requête doit porter un Referer valide
+        referrerPolicy: 'strict-origin-when-cross-origin',
       });
-      bases['Grille seule'] = L.layerGroup();
       const overlays: Record<string, L.Layer> = {};
       if (site?.plan?.image) {
         overlays['Plan du bâtiment'] = L.imageOverlay(
@@ -256,8 +260,8 @@ export default function MapView({ targets, robots, aiById, selected, onSelect, s
   return (
     <div className="map-wrap">
       <div ref={divRef} className="map" role="application" aria-label="Carte des cibles et des robots" />
-      <div className="legend" aria-label="Légende">
-        <strong>Légende</strong>
+      <details className="legend" aria-label="Légende" open>
+        <summary>Légende</summary>
         <span><i className="lg lg-v" /> Victime</span>
         <span><i className="lg lg-f" /> Feu / danger</span>
         <span><i className="lg lg-g" /> Gaz</span>
@@ -266,7 +270,13 @@ export default function MapView({ targets, robots, aiById, selected, onSelect, s
         <span><i className="lg lg-r" /> Robot (W, E)</span>
         <span className="lg-line">Trait plein : à jour · pointillé : vieillit · gris : perdue</span>
         <span className="lg-line">Ellipse : incertitude (1σ), grandit avec l’âge</span>
-      </div>
+      </details>
+      {waiting && (
+        <div className="map-empty" role="status">
+          <strong>En attente des données de l’ONA</strong>
+          <span>Le plan du bâtiment est affiché. Les cibles, balises et robots apparaîtront dès les premiers messages.</span>
+        </div>
+      )}
     </div>
   );
 }

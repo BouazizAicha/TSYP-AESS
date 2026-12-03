@@ -10,11 +10,21 @@ import { StateService } from './state.service';
 
 @Controller('health')
 class HealthController {
-  constructor(private readonly mqtt: MqttService) {}
+  constructor(
+    private readonly mqtt: MqttService,
+    private readonly state: StateService,
+  ) {}
 
+  /** État minimal pour le lanceur (aucune donnée de mission exposée). */
   @Get()
   health() {
-    return { status: 'ok', broker_connected: this.mqtt.connected };
+    const snap = this.state.snapshot();
+    return {
+      status: 'ok',
+      broker_connected: this.mqtt.connected,
+      link: snap.link.status,
+      ai_ok: !!snap.ai && snap.ai.age_s < 5,
+    };
   }
 }
 

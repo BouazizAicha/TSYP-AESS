@@ -1,6 +1,6 @@
 'use client';
 
-import { RuxButton, RuxStatus } from '@/lib/astro';
+import { RuxStatus } from '@/lib/astro';
 import { useEffect, useRef, useState } from 'react';
 import { FRESHNESS_LABEL, LEVEL_LABEL, fmtAge } from '@/lib/format';
 import type { AiTarget, Level, TargetView } from '@/lib/types';
@@ -46,11 +46,13 @@ export default function TargetList({ targets, aiById, aiAvailable, selected, onS
           {plural(count('gas'), 'fuite de gaz', 'fuites de gaz')} · {plural(count('structural'), 'effondrement', 'effondrements')}
         </span>
       </header>
-      {!aiAvailable && (
+      {!aiAvailable && rows.length > 0 && (
         <p className="note caution">IA indisponible : cibles affichées sans score, par ordre d’arrivée.</p>
       )}
       {error && <p className="note critical" role="alert">{error}</p>}
-      {rows.length === 0 && <p className="muted">Aucune cible reçue pour l’instant.</p>}
+      {rows.length === 0 && (
+        <p className="empty">Aucune cible reçue pour l’instant. Elles apparaîtront ici dès que l’ONA enverra des données.</p>
+      )}
       <ol className="targets">
         {rows.map((t) => {
           const ai = aiById.get(t.target_id);
@@ -82,24 +84,17 @@ export default function TargetList({ targets, aiById, aiAvailable, selected, onS
               <div className="target-actions">
                 {!t.acknowledged_by && t.status !== 'LOST' && <span className="tag-new">Nouveau</span>}
                 {ai && ai.flags.length > 0 && <span className="tag-flag">À vérifier</span>}
+                {t.acknowledged_by && <span className="tag-ok">Vu par {t.acknowledged_by}</span>}
+                <span className="spacer" />
                 {canAct && !t.acknowledged_by && t.status !== 'LOST' && (
-                  <RuxButton
-                    size="small"
-                    secondary
-                    onClick={() => onAck(t.target_id).catch((e: Error) => setError(e.message))}
-                  >
-                    Prendre en compte
-                  </RuxButton>
+                  <button className="linkbtn" onClick={() => onAck(t.target_id).catch((e: Error) => setError(e.message))}>
+                    ✓ Prendre en compte
+                  </button>
                 )}
                 {ai && (
-                  <RuxButton
-                    size="small"
-                    borderless
-                    aria-expanded={isOpen}
-                    onClick={() => setOpen(isOpen ? null : t.target_id)}
-                  >
+                  <button className="linkbtn" aria-expanded={isOpen} onClick={() => setOpen(isOpen ? null : t.target_id)}>
                     {isOpen ? 'Masquer' : 'Pourquoi ?'}
-                  </RuxButton>
+                  </button>
                 )}
               </div>
               {isOpen && ai && (

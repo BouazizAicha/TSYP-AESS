@@ -26,7 +26,7 @@ ROOT = ROS2.parent
 def _tls_paths() -> tuple[str, str]:
     env = {}
     if (ROOT / ".env").exists():
-        for line in (ROOT / ".env").read_text().splitlines():
+        for line in (ROOT / ".env").read_bytes().decode("utf-8", errors="replace").splitlines():
             if "=" in line and not line.startswith("#"):
                 k, v = line.split("=", 1)
                 env[k.strip()] = v.strip()

@@ -110,7 +110,7 @@ def main() -> None:
     ai.loop_stop(); ai.disconnect()
 
     print("3. Signatures Ed25519 côté serveur")
-    creds = (Path(resolve("secrets/dashboard-credentials.txt"))).read_text()
+    creds = (Path(resolve("secrets/dashboard-credentials.txt"))).read_text(encoding="utf-8", errors="replace")
     obs_pw = next(line.split(":", 1)[1].strip() for line in creds.splitlines() if line.startswith("observateur"))
     status, body = api("/auth/login", "POST", {"username": "observateur", "password": obs_pw})
     token = body.get("token")
