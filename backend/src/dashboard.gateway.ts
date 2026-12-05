@@ -16,6 +16,7 @@ import { JournalService } from './journal.service';
 import { MqttService } from './mqtt.service';
 import { AckSchema, MissionRequestSchema } from './schemas';
 import { SigningService } from './signing';
+import { RecorderService } from './recorder.service';
 import { Plan, PlanItem, StateService } from './state.service';
 
 /** Commandes vers l'ONA, format de la phase 1 (docs/ona-contract.md) : MQTT cmd/<action>. */
@@ -41,6 +42,7 @@ export class DashboardGateway implements OnGatewayInit, OnGatewayConnection {
     private readonly journal: JournalService,
     private readonly mqtt: MqttService,
     private readonly signing: SigningService,
+    private readonly recorder: RecorderService,
   ) {}
 
   afterInit(): void {
@@ -152,5 +154,34 @@ export class DashboardGateway implements OnGatewayInit, OnGatewayConnection {
       data: { target_id: parsed.data.target_id },
     });
     return { ok: true };
+  }
+
+  /**
+   * Bouton « Réinitialiser » : la carte repart de zéro, au poste ET côté ONA (cmd/reset-map signée :
+   * le bridge vide ses cibles et balises, les simulateurs recommencent leur scénario).
+   * L'enregistrement en cours est clos et reste téléchargeable.
+   */
+  @UseGuards(WsRoleGuard)
+  @Roles('operator')
+  @SubscribeMessage('map:reset')
+  async resetMap(@ConnectedSocket() client: Socket) {
+    const user = client.data.user as SessionUser;
+    let onaReached = true;
+    try {
+      await this.sendCommand('reset-map', {}, `R-${Date.now()}`);
+    } catch {
+      onaReached = false; // le poste se vide quand même ; l'ONA renverra ses données à la reconnexion
+    }
+    const archived = this.recorder.rotate();
+    this.state.reset();
+    this.server.to('authenticated').emit('reset', { by: user.username });
+    this.journal.record({
+      kind: 'user', level: 'caution', actor: user.username, action: 'map_reset',
+      text: `Carte réinitialisée par ${user.username}${archived ? ` (données précédentes enregistrées : ${archived})` : ''}${
+        onaReached ? '' : " : ONA injoignable, seule la carte du poste a été vidée"
+      }`,
+      data: { archived, ona_reached: onaReached },
+    });
+    return { ok: true, archived, ona_reached: onaReached };
   }
 }

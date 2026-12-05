@@ -96,10 +96,14 @@ class ParsedTargetsSim(Node):
             pts.append(p)
         self.layout = {f'target_0{i + 1}': p for i, p in enumerate(pts)}
 
+    # Type de chaque cible (phase 2) : le dashboard affiche la bonne forme et l'IA applique le bon poids
+    TARGET_TYPES = {'target_01': 'victim', 'target_02': 'victim', 'target_03': 'fire', 'target_04': 'gas'}
+
     def send(self, tid, x, y, conf, sx, sy, ang, ts=None, as_local=False):
         now = time.time()
         d = {'target_id': tid, 'timestamp': ts if ts is not None else now,
-             'confidence': conf, 'sigma_x': sx, 'sigma_y': sy, 'orientation': ang, 'source': 'ona'}
+             'confidence': conf, 'sigma_x': sx, 'sigma_y': sy, 'orientation': ang, 'source': 'ona',
+             'event_type': self.TARGET_TYPES.get(tid, 'victim')}
         if as_local:
             d.update({'x': x, 'y': y})
         else:

@@ -13,6 +13,8 @@ interface Props {
   selected: string | null;
   onSelect: (id: string) => void;
   site: SiteConfig | null;
+  /** Change à chaque réinitialisation : on efface les traces des robots et on recadre la carte. */
+  resetKey?: number;
 }
 
 interface Layer {
@@ -57,7 +59,7 @@ function robotIcon(r: RobotView): string {
     }</span></div>`;
 }
 
-export default function MapView({ targets, robots, aiById, selected, onSelect, site }: Props) {
+export default function MapView({ targets, robots, aiById, selected, onSelect, site, resetKey = 0 }: Props) {
   const waiting = targets.length === 0 && robots.length === 0;
   const divRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
@@ -248,6 +250,17 @@ export default function MapView({ targets, robots, aiById, selected, onSelect, s
       }
     }
   }, [robots]);
+
+  // Réinitialisation : traces des robots effacées, recadrage sur les prochaines cibles
+  useEffect(() => {
+    if (!resetKey) return;
+    for (const [id, entry] of robotsRef.current) {
+      entry.marker.remove();
+      entry.trail.remove();
+      robotsRef.current.delete(id);
+    }
+    fittedRef.current = false;
+  }, [resetKey]);
 
   // Centrer sur la cible sélectionnée depuis la liste
   useEffect(() => {

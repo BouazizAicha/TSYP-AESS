@@ -1,4 +1,4 @@
 {
-  "_comment": "Zone d'evolution des robots simules : polygone en metres (repere local autour de l'ancre). Le bloc marron fonce a gauche de la rue (cour blanche comprise). Modifier puis: docker compose up -d --build",
-  "polygon": [[-27.7, 30.7], [-3.0, 33.0], [0.4, -2.4], [-27.5, -4.5]]
+  "_comment": "Zone d'evolution des robots simules : polygone en metres (repere local, ancre = entree du batiment en (0, 0)). Calee sur le plan du batiment affiche par le dashboard (config/site.json : x de -3 a 63 m, y de -3 a 45 m). Ancienne zone de la phase 1 (bloc a gauche de la rue) : [[-27.7, 30.7], [-3.0, 33.0], [0.4, -2.4], [-27.5, -4.5]]",
+  "polygon": [[3.0, 3.0], [58.0, 3.0], [58.0, 40.0], [3.0, 40.0]]
 }

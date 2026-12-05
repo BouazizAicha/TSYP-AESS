@@ -44,6 +44,9 @@ export default function Dashboard({ token, user, onLogout }: Props) {
   const [tab, setTab] = useState<'targets' | 'mission' | 'journal'>('targets');
   const [override, setOverride] = useState<{ id: string; n: number } | null>(null);
   const [guide, setGuide] = useState(true);
+  const [resetKey, setResetKey] = useState(0);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [resetMsg, setResetMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
     try {
@@ -78,6 +81,12 @@ export default function Dashboard({ token, user, onLogout }: Props) {
     socket.on('snapshot', (s: Snapshot) => setSnap(s));
     socket.on('journal', (e: JournalEntry) => setJournal((j) => [e, ...j].slice(0, 200)));
     socket.on('auth_error', (msg: string) => onLogout(msg));
+    // Réinitialisation (par n'importe quel opérateur) : tous les écrans repartent d'une carte vide
+    socket.on('reset', () => {
+      setSelected(null);
+      setOverride(null);
+      setResetKey((k) => k + 1);
+    });
     return () => {
       socket.disconnect();
     };
@@ -102,6 +111,22 @@ export default function Dashboard({ token, user, onLogout }: Props) {
       }),
     [],
   );
+
+  const doReset = useCallback(async () => {
+    setConfirmReset(false);
+    try {
+      const r = await emit<{ ok: boolean; archived: string | null; ona_reached: boolean }>('map:reset', {});
+      setResetMsg({
+        ok: r.ona_reached,
+        text: r.ona_reached
+          ? `Carte réinitialisée.${r.archived ? ` Données précédentes enregistrées (${r.archived}).` : ''}`
+          : 'Carte du poste vidée, mais l’ONA n’a pas reçu l’ordre (lien coupé).',
+      });
+    } catch (e) {
+      setResetMsg({ ok: false, text: (e as Error).message });
+    }
+    setTimeout(() => setResetMsg(null), 8000);
+  }, [emit]);
 
   const aiById = useMemo(() => {
     const m = new Map<string, AiTarget>();
@@ -190,6 +215,11 @@ export default function Dashboard({ token, user, onLogout }: Props) {
         </div>
         <div slot="right-side" className="right-side">
           <RuxClock timezone="Africa/Tunis" small hideDate hideLabels />
+          {isOperator && (
+            <button className="linkbtn help-btn reset-btn" onClick={() => setConfirmReset(true)} aria-label="Réinitialiser la carte">
+              ↺ Réinitialiser
+            </button>
+          )}
           <button className="linkbtn help-btn" onClick={() => { setGuide(true); setTab('targets'); }} aria-label="Afficher le guide rapide">
             ? Aide
           </button>
@@ -199,6 +229,22 @@ export default function Dashboard({ token, user, onLogout }: Props) {
         </div>
       </RuxGlobalStatusBar>
 
+      {confirmReset && (
+        <div className="modal-back" role="presentation" onClick={() => setConfirmReset(false)}>
+          <div className="modal" role="dialog" aria-modal="true" aria-labelledby="reset-title" onClick={(e) => e.stopPropagation()}>
+            <h2 id="reset-title">Réinitialiser la carte ?</h2>
+            <p>Les cibles, balises et missions seront effacées, au poste et côté ONA. Les simulateurs recommencent leur scénario.</p>
+            <p className="muted small">Rien n’est perdu : les données actuelles restent enregistrées et téléchargeables dans l’onglet Journal.</p>
+            <div className="modal-actions">
+              <button className="btn-secondary" onClick={() => setConfirmReset(false)} autoFocus>Annuler</button>
+              <button className="btn-danger" onClick={doReset}>Réinitialiser</button>
+            </div>
+          </div>
+        </div>
+      )}
+      {resetMsg && (
+        <div className={`banner ${resetMsg.ok ? 'banner-ok' : 'banner-caution'}`} role="status">{resetMsg.text}</div>
+      )}
       {!connected && (
         <div className="banner banner-critical" role="alert">
           Connexion au serveur du poste de commandement perdue : reconnexion en cours…
@@ -221,6 +267,7 @@ export default function Dashboard({ token, user, onLogout }: Props) {
           <MapView
             targets={snap?.targets ?? []}
             robots={snap?.robots ?? []}
+            resetKey={resetKey}
             aiById={aiById}
             selected={selected}
             onSelect={setSelected}
@@ -265,6 +312,7 @@ export default function Dashboard({ token, user, onLogout }: Props) {
 
           <div role="tabpanel" hidden={tab !== 'targets'}>
             <TargetList
+              key={`t${resetKey}`}
               targets={snap?.targets ?? []}
               aiById={aiById}
               aiAvailable={!aiStale}
@@ -278,6 +326,7 @@ export default function Dashboard({ token, user, onLogout }: Props) {
           </div>
           <div role="tabpanel" hidden={tab !== 'mission'}>
             <MissionPanel
+              key={`m${resetKey}`}
               targets={snap?.targets ?? []}
               aiById={aiById}
               proposal={snap?.ai?.mission_proposal ?? null}
@@ -292,7 +341,7 @@ export default function Dashboard({ token, user, onLogout }: Props) {
             />
           </div>
           <div role="tabpanel" hidden={tab !== 'journal'}>
-            <Journal entries={journal} />
+            <Journal entries={journal} token={token} />
           </div>
         </aside>
       </main>

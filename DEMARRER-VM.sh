@@ -58,7 +58,16 @@ python3 -c "import paho.mqtt, cryptography" 2>/dev/null || pip3 install --user -
 dpkg -s ros-humble-foxglove-msgs >/dev/null 2>&1 || sudo apt-get install -y -q ros-humble-foxglove-bridge ros-humble-foxglove-msgs
 
 echo "2/4 Recherche du poste de commandement (port 8883)..."
-HOST=$(find_pc 8883) || HOST=""
+# Le poste peut encore être en train de démarrer sous Windows : on l'attend jusqu'à 5 minutes
+PC_FOUND=""
+for i in $(seq 1 60); do
+  PC_FOUND=$(find_pc 8883) && break
+  [ "$i" = 1 ] && echo -n "    en attente du PC (DEMARRER-AVEC-VM.bat doit afficher « Maintenant, sur la VM »)"
+  echo -n "."
+  sleep 4
+done
+echo
+HOST="$PC_FOUND"
 if [ -z "$HOST" ]; then
   echo "Poste de commandement introuvable. Sur Windows : lancez DEMARRER-AVEC-VM.bat, puis ici :"
   echo "   bash DEMARRER-VM.sh <adresse IPv4 du PC Windows>   (commande ipconfig sous Windows)"

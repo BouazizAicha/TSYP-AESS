@@ -1,10 +1,13 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs';
+import { dirname, resolve } from 'path';
 import { Subject, Subscription } from 'rxjs';
 import { z, ZodTypeAny } from 'zod';
-import { EventTypeConfig, shared } from './config';
+import { EventTypeConfig, ROOT, shared } from './config';
 import { isoToEpoch, localToLatLon } from './geo';
 import { JournalLevel, JournalService } from './journal.service';
 import { MqttMessage, MqttService } from './mqtt.service';
+import { RecorderService } from './recorder.service';
 import {
   AiResult,
   AiSchema,
@@ -64,6 +67,10 @@ export interface Plan {
   status: 'sent' | 'cancelled';
 }
 
+/** Sauvegarde de la carte : relue au redémarrage du serveur (cibles, balises, missions, plans). */
+const STATE_FILE = resolve(ROOT, 'logs', 'state.json');
+const STATE_MAX_AGE_S = 12 * 3600;
+
 const ONA_PREFIXES = ['targets/', 'robots/', 'events/', 'beacons/', 'missions/', 'ona/'];
 const MAX_PAYLOAD = 256 * 1024;
 const now = () => Date.now() / 1000;
@@ -95,6 +102,8 @@ export class StateService implements OnModuleInit, OnModuleDestroy {
   private readonly lastStatus = new Map<string, string>();
   private lastLink: LinkStatus = 'UNKNOWN';
   private timer?: NodeJS.Timeout;
+  private saveTimer?: NodeJS.Timeout;
+  private dirty = false;
   private sub?: Subscription;
   readonly snapshot$ = new Subject<ReturnType<StateService['snapshot']>>();
 
@@ -102,16 +111,76 @@ export class StateService implements OnModuleInit, OnModuleDestroy {
     private readonly mqtt: MqttService,
     private readonly journal: JournalService,
     private readonly signing: SigningService,
+    private readonly recorder: RecorderService,
   ) {}
 
   onModuleInit(): void {
+    this.loadState();
     this.sub = this.mqtt.messages$.subscribe((m) => this.handle(m));
     this.timer = setInterval(() => this.tick(), 1000);
+    this.saveTimer = setInterval(() => this.saveState(), 5000);
   }
 
   onModuleDestroy(): void {
     this.sub?.unsubscribe();
     if (this.timer) clearInterval(this.timer);
+    if (this.saveTimer) clearInterval(this.saveTimer);
+    this.saveState();
+  }
+
+  // ---------------------------------------------------------------- sauvegarde / réinitialisation
+  /** Écrit la carte dans logs/state.json (fichier temporaire puis renommage : jamais de fichier à moitié écrit). */
+  private saveState(): void {
+    if (!this.dirty) return;
+    try {
+      mkdirSync(dirname(STATE_FILE), { recursive: true });
+      const data = {
+        saved_at: now(),
+        points: [...this.points.values()],
+        missions: [...this.missions.values()],
+        plans: this.plans,
+      };
+      writeFileSync(`${STATE_FILE}.tmp`, JSON.stringify(data), 'utf8');
+      renameSync(`${STATE_FILE}.tmp`, STATE_FILE);
+      this.dirty = false;
+    } catch (err) {
+      this.log.error(`Sauvegarde de la carte impossible : ${(err as Error).message}`);
+    }
+  }
+
+  /** Au démarrage : la carte reprend là où elle en était (les âges continuent de courir). */
+  private loadState(): void {
+    try {
+      if (!existsSync(STATE_FILE)) return;
+      const data = JSON.parse(readFileSync(STATE_FILE, 'utf8'));
+      const age = now() - Number(data.saved_at ?? 0);
+      if (!(age >= 0 && age < STATE_MAX_AGE_S)) return;
+      for (const p of data.points ?? []) if (p && typeof p.id === 'string') this.points.set(p.id, p);
+      for (const m of data.missions ?? []) if (m && typeof m.id === 'string') this.missions.set(m.id, m);
+      for (const pl of data.plans ?? []) if (pl && typeof pl.plan_id === 'string') this.plans.push(pl);
+      if (this.points.size || this.missions.size) {
+        this.journal.record({
+          kind: 'system', level: 'info', actor: 'système', action: 'state_restored',
+          text: `Carte restaurée après redémarrage : ${this.points.size} cibles et balises, ${this.missions.size} missions (sauvegarde d'il y a ${Math.round(age)} s)`,
+        });
+      }
+    } catch (err) {
+      this.log.error(`Lecture de la sauvegarde impossible : ${(err as Error).message}`);
+    }
+  }
+
+  /** Bouton « Réinitialiser » : carte vide. L'enregistrement précédent reste dans logs/missions/. */
+  reset(): void {
+    this.points.clear();
+    this.robots.clear();
+    this.missions.clear();
+    this.plans.length = 0;
+    this.seenEvents.clear();
+    this.lastStatus.clear();
+    this.rejectNoticeAt.clear();
+    this.ai = undefined;
+    this.dirty = true;
+    this.saveState();
   }
 
   // ---------------------------------------------------------------- réception
@@ -166,6 +235,8 @@ export class StateService implements OnModuleInit, OnModuleDestroy {
     }
     const t = now();
     const family = topic.split('/')[0];
+    this.recorder.record(topic, raw);
+    if (family !== 'robots' && topic !== 'ona/heartbeat' && family !== 'cp') this.dirty = true;
 
     if (topic === 'ona/heartbeat') {
       if (this.parse(topic, HeartbeatSchema, raw)) this.lastHeartbeat = t;
@@ -249,6 +320,7 @@ export class StateService implements OnModuleInit, OnModuleDestroy {
     const rec = this.points.get(targetId);
     if (!rec) return false;
     rec.acknowledged_by = username;
+    this.dirty = true;
     return true;
   }
 
@@ -269,11 +341,13 @@ export class StateService implements OnModuleInit, OnModuleDestroy {
   addPlan(plan: Plan): void {
     this.plans.push(plan);
     if (this.plans.length > 20) this.plans.shift();
+    this.dirty = true;
   }
 
   cancelLatestPlan(): Plan | null {
     const plan = [...this.plans].reverse().find((p) => p.status === 'sent') ?? null;
     if (plan) plan.status = 'cancelled';
+    this.dirty = true;
     return plan;
   }
 
@@ -379,7 +453,20 @@ export class StateService implements OnModuleInit, OnModuleDestroy {
       },
       targets,
       robots,
-      ai: this.ai ? { ...this.ai.data, age_s: t - this.ai.received_at } : null,
+      // Après une réinitialisation, l'IA peut encore citer d'anciennes cibles : on ne garde que celles de la carte
+      ai: this.ai
+        ? {
+            ...this.ai.data,
+            targets: this.ai.data.targets
+              .filter((a) => this.points.has(a.target_id))
+              .map((a, i) => ({ ...a, rank: i + 1 })),
+            mission_proposal: {
+              ...this.ai.data.mission_proposal,
+              target_ids: this.ai.data.mission_proposal.target_ids.filter((id) => this.points.has(id)),
+            },
+            age_s: t - this.ai.received_at,
+          }
+        : null,
       missions,
       plans: [...this.plans].reverse(),
     };
