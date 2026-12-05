@@ -54,7 +54,7 @@ PY
 fi
 
 echo "1/4 Dépendances..."
-python3 -c "import paho.mqtt, cryptography" 2>/dev/null || pip3 install --user -q "paho-mqtt>=2.1,<3" "cryptography>=42"
+python3 -c "import paho.mqtt, cryptography, numpy" 2>/dev/null || pip3 install --user -q "paho-mqtt>=2.1,<3" "cryptography>=42" numpy
 dpkg -s ros-humble-foxglove-msgs >/dev/null 2>&1 || sudo apt-get install -y -q ros-humble-foxglove-bridge ros-humble-foxglove-msgs
 
 echo "2/4 Recherche du poste de commandement (port 8883)..."
@@ -113,10 +113,16 @@ sys.exit(1)
 PY
 
 echo "4/4 Démarrage de ROS 2 (Ctrl+C pour arrêter)..."
+set +e; source /opt/ros/humble/setup.bash
 SIM=true; for a in "$@"; do [ "$a" = "--reels" ] && SIM=false; done
+# La simulation de l'équipe (living_map_ws : Gazebo, writer1/writer2/executor) tourne déjà ?
+# Alors on n'ajoute pas nos faux robots : le pont lit ses cibles, ses robots et ses LiDAR.
+if [ "$SIM" = true ] && timeout 8 ros2 topic list 2>/dev/null | grep -qE '^/writer[0-9]+/scan$'; then
+  echo "    Simulation de l'équipe détectée (living_map_ws) : pas de faux robots, carte construite avec leurs LiDAR."
+  SIM=false
+fi
 # Foxglove se connecte à la VM : on ajoute ses adresses au certificat local (même autorité, déjà approuvée par Windows)
 VM_IPS=$(hostname -I 2>/dev/null)
 python3 scripts/setup.py --add-hosts $(for ip in $VM_IPS; do printf -- '--host %s ' "$ip"; done) >/dev/null || true
-set +e; source /opt/ros/humble/setup.bash
 echo "    Foxglove (sur Windows) : Open connection > Foxglove WebSocket > wss://${VM_IPS%% *}:8765"
 exec ros2 launch ros2/launch/ona_stack.launch.py sim:=$SIM sim_ona:=$SIM

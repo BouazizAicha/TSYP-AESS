@@ -3,8 +3,8 @@
 import L from 'leaflet';
 import { useEffect, useRef } from 'react';
 import { LEVEL_COLOR, TYPE_LETTER, backendUrl, typeShape } from '@/lib/format';
-import { ellipsePoints } from '@/lib/geo';
-import type { AiTarget, Level, RobotView, SiteConfig, TargetView } from '@/lib/types';
+import { ellipsePoints, localToLatLon } from '@/lib/geo';
+import type { AiTarget, LidarMap, Level, RobotView, SiteConfig, TargetView } from '@/lib/types';
 
 interface Props {
   targets: TargetView[];
@@ -15,6 +15,39 @@ interface Props {
   site: SiteConfig | null;
   /** Change à chaque réinitialisation : on efface les traces des robots et on recadre la carte. */
   resetKey?: number;
+  /** Carte construite au fil des scans LiDAR des robots (null tant qu'aucun scan n'est arrivé). */
+  lidarMap?: LidarMap | null;
+  /** Traces des Writers : balises RFID déposées (GPS), par robot. */
+  trails?: Record<string, [number, number][]>;
+}
+
+const TRAIL_COLORS = ['#4dacff', '#56f000', '#ffb302', '#d58cff'];
+
+/** Décode la grille (zlib + base64) et la dessine : murs clairs, espace libre gris, inconnu transparent. */
+async function renderLidar(m: LidarMap): Promise<string> {
+  const bin = Uint8Array.from(atob(m.data), (c) => c.charCodeAt(0));
+  const stream = new Blob([bin]).stream().pipeThrough(new DecompressionStream('deflate'));
+  const cells = new Uint8Array(await new Response(stream).arrayBuffer());
+  const canvas = document.createElement('canvas');
+  canvas.width = m.w;
+  canvas.height = m.h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return '';
+  const img = ctx.createImageData(m.w, m.h);
+  for (let row = 0; row < m.h; row++) {
+    const out = (m.h - 1 - row) * m.w; // ligne 0 de la grille = sud = bas de l'image
+    for (let col = 0; col < m.w; col++) {
+      const v = cells[row * m.w + col];
+      const i = (out + col) * 4;
+      if (v === 2) {
+        img.data[i] = 236; img.data[i + 1] = 241; img.data[i + 2] = 246; img.data[i + 3] = 255;
+      } else if (v === 1) {
+        img.data[i] = 120; img.data[i + 1] = 140; img.data[i + 2] = 160; img.data[i + 3] = 70;
+      }
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  return canvas.toDataURL('image/png');
 }
 
 interface Layer {
@@ -54,13 +87,16 @@ function robotIcon(r: RobotView): string {
   return `<div class="rmark"><svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true">
     <polygon points="14,1 26,8 26,20 14,27 2,20 2,8" fill="#101923" stroke="${LEVEL_COLOR[level]}" stroke-width="2.5"/>
     <text x="14" y="19" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">${letter}</text>${cross}</svg>
-    <span class="tlabel">${r.role === 'writer' ? 'Writer' : r.role === 'executor' ? 'Executor' : r.robot_id}${
+    <span class="tlabel">${r.robot_id === 'writer' ? 'Writer' : r.robot_id === 'executor' ? 'Executor' : r.robot_id.replace(/^writer/, 'Writer ')}${
       r.status === 'LOST' ? ' (perdu)' : ''
     }</span></div>`;
 }
 
-export default function MapView({ targets, robots, aiById, selected, onSelect, site, resetKey = 0 }: Props) {
-  const waiting = targets.length === 0 && robots.length === 0;
+export default function MapView({ targets, robots, aiById, selected, onSelect, site, resetKey = 0, lidarMap = null, trails }: Props) {
+  const waiting = targets.length === 0 && robots.length === 0 && !lidarMap;
+  const lidarRef = useRef<L.ImageOverlay | null>(null);
+  const trailsRef = useRef<L.LayerGroup | null>(null);
+  const lidarFittedRef = useRef(false);
   const divRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
   const layersRef = useRef(new Map<string, Layer>());
@@ -72,11 +108,16 @@ export default function MapView({ targets, robots, aiById, selected, onSelect, s
   // Création de la carte (une seule fois)
   useEffect(() => {
     if (!divRef.current || mapRef.current) return;
-    const map = L.map(divRef.current, { zoomControl: true, attributionControl: true, maxZoom: 21 }).setView(
+    const map = L.map(divRef.current, { zoomControl: true, attributionControl: true, maxZoom: 23, zoomSnap: 0.5 }).setView(
       DEFAULT_CENTER,
       19,
     );
     L.control.scale({ metric: true, imperial: false }).addTo(map);
+    map.createPane('lidar');
+    map.getPane('lidar')!.style.zIndex = '350'; // au-dessus du fond, sous les ellipses et les marqueurs
+    lidarRef.current = L.imageOverlay('data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==',
+      [[0, 0], [0, 0]], { pane: 'lidar', className: 'lidar-layer', interactive: false }).addTo(map);
+    trailsRef.current = L.layerGroup().addTo(map);
     mapRef.current = map;
     const layers = layersRef.current;
     const robotLayers = robotsRef.current;
@@ -85,6 +126,8 @@ export default function MapView({ targets, robots, aiById, selected, onSelect, s
       mapRef.current = null;
       layers.clear();
       robotLayers.clear();
+      lidarRef.current = null;
+      trailsRef.current = null;
       fittedRef.current = false;
     };
   }, []);
@@ -105,7 +148,7 @@ export default function MapView({ targets, robots, aiById, selected, onSelect, s
         if (res.ok) {
           const m = await res.json();
           bases['Carte hors ligne'] = L.tileLayer(`${base}/maps/tiles/{z}/{x}/{y}.png`, {
-            minZoom: 3, maxZoom: 21, maxNativeZoom: m.max_zoom ?? 19, attribution: m.attribution ?? '© OpenStreetMap contributors',
+            minZoom: 3, maxZoom: 23, maxNativeZoom: m.max_zoom ?? 19, attribution: m.attribution ?? '© OpenStreetMap contributors',
           });
         }
       } catch {
@@ -115,11 +158,13 @@ export default function MapView({ targets, robots, aiById, selected, onSelect, s
       // Par défaut : le plan du bâtiment sur fond neutre, sans internet. La carte en ligne reste au choix.
       bases['Plan seul (hors ligne)'] = L.layerGroup();
       bases['Carte en ligne'] = L.tileLayer(site?.map?.online_tiles ?? 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        maxZoom: 21, maxNativeZoom: 19, attribution: site?.map?.attribution ?? '© OpenStreetMap contributors',
+        maxZoom: 23, maxNativeZoom: 19, attribution: site?.map?.attribution ?? '© OpenStreetMap contributors',
         // Politique d'usage OSM : la requête doit porter un Referer valide
         referrerPolicy: 'strict-origin-when-cross-origin',
       });
       const overlays: Record<string, L.Layer> = {};
+      if (lidarRef.current) overlays['Carte LiDAR (construite en direct)'] = lidarRef.current;
+      if (trailsRef.current) overlays['Balises RFID déposées'] = trailsRef.current;
       if (site?.plan?.image) {
         overlays['Plan du bâtiment'] = L.imageOverlay(
           site.plan.image.startsWith('http') ? site.plan.image : `${base}${site.plan.image}`,
@@ -145,6 +190,7 @@ export default function MapView({ targets, robots, aiById, selected, onSelect, s
       first.addTo(map);
       added.push(first);
       for (const o of Object.values(overlays)) {
+        if (o === lidarRef.current || o === trailsRef.current) continue; // déjà sur la carte, gardés au changement de site
         o.addTo(map);
         added.push(o);
       }
@@ -210,7 +256,7 @@ export default function MapView({ targets, robots, aiById, selected, onSelect, s
     }
     if (!fittedRef.current && targets.length >= 2) {
       map.fitBounds(L.latLngBounds(targets.map((t) => [t.latitude, t.longitude] as [number, number])).pad(0.4), {
-        maxZoom: 20,
+        maxZoom: 22,
       });
       fittedRef.current = true;
     }
@@ -251,6 +297,57 @@ export default function MapView({ targets, robots, aiById, selected, onSelect, s
     }
   }, [robots]);
 
+  // Carte LiDAR : redessinée à chaque nouvelle version envoyée par l'ONA
+  useEffect(() => {
+    const map = mapRef.current;
+    const overlay = lidarRef.current;
+    if (!map || !overlay) return;
+    if (!lidarMap) {
+      overlay.setBounds(L.latLngBounds([0, 0], [0, 0]));
+      return;
+    }
+    const anchor = { lat: site?.anchor?.lat ?? 36.8065, lon: site?.anchor?.lon ?? 10.1815 };
+    let cancelled = false;
+    renderLidar(lidarMap)
+      .then((url) => {
+        if (cancelled || !url) return;
+        const sw = localToLatLon(lidarMap.x0, lidarMap.y0, anchor);
+        const ne = localToLatLon(lidarMap.x0 + lidarMap.w * lidarMap.res, lidarMap.y0 + lidarMap.h * lidarMap.res, anchor);
+        const bounds = L.latLngBounds(sw, ne);
+        overlay.setUrl(url);
+        overlay.setBounds(bounds);
+        // 1re carte reçue : on cadre sur la zone explorée (prioritaire sur le cadrage des cibles)
+        if (!lidarFittedRef.current) {
+          map.fitBounds(bounds.pad(-0.1), { maxZoom: 23 });
+          lidarFittedRef.current = true;
+          fittedRef.current = true;
+        }
+      })
+      .catch(() => {
+        /* navigateur sans DecompressionStream : la carte LiDAR n'est pas affichée */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [lidarMap, site]);
+
+  // Traces des Writers : un trait par robot, un point par balise RFID déposée
+  useEffect(() => {
+    const group = trailsRef.current;
+    if (!group) return;
+    group.clearLayers();
+    Object.entries(trails ?? {}).forEach(([w, pts], i) => {
+      if (!pts.length) return;
+      const color = TRAIL_COLORS[i % TRAIL_COLORS.length];
+      L.polyline(pts, { color, weight: 1.5, opacity: 0.7, dashArray: '3 4', interactive: false }).addTo(group);
+      pts.forEach((p, k) =>
+        L.circleMarker(p, { radius: 3, color: '#101923', weight: 1, fillColor: color, fillOpacity: 0.95 })
+          .bindTooltip(`Balise RFID ${k + 1} de ${w}`)
+          .addTo(group),
+      );
+    });
+  }, [trails]);
+
   // Réinitialisation : traces des robots effacées, recadrage sur les prochaines cibles
   useEffect(() => {
     if (!resetKey) return;
@@ -260,6 +357,7 @@ export default function MapView({ targets, robots, aiById, selected, onSelect, s
       robotsRef.current.delete(id);
     }
     fittedRef.current = false;
+    lidarFittedRef.current = false;
   }, [resetKey]);
 
   // Centrer sur la cible sélectionnée depuis la liste
@@ -279,7 +377,9 @@ export default function MapView({ targets, robots, aiById, selected, onSelect, s
         <span><i className="lg lg-f" /> Feu / danger</span>
         <span><i className="lg lg-g" /> Gaz</span>
         <span><i className="lg lg-s" /> Effondrement / obstacle</span>
-        <span><i className="lg lg-b" /> Balise déposée (fanion)</span>
+        <span><i className="lg lg-wall" /> Mur vu par le LiDAR</span>
+        <span><i className="lg lg-tag" /> Balise RFID déposée (trace)</span>
+        <span><i className="lg lg-b" /> Balise signalée (fanion)</span>
         <span><i className="lg lg-r" /> Robot (W, E)</span>
         <span className="lg-line">Trait plein : à jour · pointillé : vieillit · gris : perdue</span>
         <span className="lg-line">Ellipse : incertitude (1σ), grandit avec l’âge</span>
@@ -287,7 +387,7 @@ export default function MapView({ targets, robots, aiById, selected, onSelect, s
       {waiting && (
         <div className="map-empty" role="status">
           <strong>En attente des données de l’ONA</strong>
-          <span>Le plan du bâtiment est affiché. Les cibles, balises et robots apparaîtront dès les premiers messages.</span>
+          <span>La carte se dessine au fur et à mesure des scans LiDAR des robots. Les cibles, balises et robots apparaîtront dès les premiers messages.</span>
         </div>
       )}
     </div>

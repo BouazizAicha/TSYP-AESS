@@ -90,6 +90,32 @@ export const HeartbeatSchema = z.object({
   seq: z.number().int().nonnegative().optional(),
 });
 
+/** Carte LiDAR construite par l'ONA (grille d'occupation : 0 inconnu, 1 libre, 2 mur ; zlib + base64). */
+export const OnaMapSchema = z.object({
+  res: z.number().min(0.01).max(1),
+  x0: z.number().finite().min(-100_000).max(100_000),
+  y0: z.number().finite().min(-100_000).max(100_000),
+  w: z.number().int().positive().max(4000),
+  h: z.number().int().positive().max(4000),
+  encoding: z.literal('u8-zlib-base64'),
+  data: z.string().max(200_000).regex(/^[A-Za-z0-9+/=]*$/),
+  scans: z.number().int().nonnegative().optional(),
+  ts: iso,
+});
+export type OnaMap = z.infer<typeof OnaMapSchema>;
+
+/** Traces des Writers : positions des balises RFID déposées, dans l'ordre. */
+export const OnaTrailsSchema = z.object({
+  trails: z.record(z.string().max(32).regex(/^[\w.:-]+$/), z.array(z.tuple([z.number().finite(), z.number().finite()])).max(500)),
+  ts: iso,
+});
+
+/** Point GPS de l'origine du repère local, donné par l'ONA (mission.yaml : origin_lat / origin_lon). */
+export const OnaSiteSchema = z.object({
+  origin: z.tuple([z.number().min(-90).max(90), z.number().min(-180).max(180)]),
+  ts: iso,
+});
+
 const label = z.string().max(240);
 export const AiSchema = z.object({
   model: z.string().max(64),

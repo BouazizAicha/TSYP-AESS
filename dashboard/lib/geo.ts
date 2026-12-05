@@ -27,3 +27,10 @@ export function ellipsePoints(
   }
   return pts;
 }
+
+/** Repère local de l'ONA (m, x = est, y = nord) -> GPS, même formule que le serveur et l'ONA. */
+export function localToLatLon(x: number, y: number, anchor: { lat: number; lon: number }): [number, number] {
+  const R = 6378137.0;
+  const rad = Math.PI / 180;
+  return [anchor.lat + y / R / rad, anchor.lon + x / (R * Math.cos(anchor.lat * rad)) / rad];
+}

@@ -117,6 +117,22 @@ export interface Snapshot {
   ai: AiResult | null;
   missions: MissionLeg[];
   plans: Plan[];
+  /** Traces des Writers (positions GPS des balises RFID déposées), par robot. */
+  trails?: Record<string, [number, number][]>;
+  has_map?: boolean;
+}
+
+/** Carte construite par l'ONA à partir des scans LiDAR : 0 inconnu, 1 libre, 2 mur (ligne 0 = sud). */
+export interface LidarMap {
+  res: number;
+  x0: number;
+  y0: number;
+  w: number;
+  h: number;
+  encoding: 'u8-zlib-base64';
+  data: string;
+  scans?: number;
+  ts: string;
 }
 
 export interface JournalEntry {

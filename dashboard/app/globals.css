@@ -289,3 +289,8 @@ h2 { font-size: 15px; letter-spacing: 0.02em; }
 .rec-list { list-style: none; margin: 6px 0 0; padding: 0; }
 .rec-list li { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px dashed rgba(43, 68, 89, 0.7); font-size: 13px; }
 .recordings code { font-size: 12px; }
+
+/* ---------- Carte LiDAR + traces RFID */
+.lidar-layer { image-rendering: pixelated; image-rendering: crisp-edges; }
+.lg-wall { background: #ecf1f6; border: 0; height: 4px; width: 14px; }
+.lg-tag { width: 8px; height: 8px; border-radius: 50%; background: #4dacff; border: 1px solid #101923; }

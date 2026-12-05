@@ -7,7 +7,9 @@ import { ROOT } from './config';
 export const RECORDINGS_DIR = resolve(ROOT, 'logs', 'missions');
 const NAME_RE = /^mission-\d{8}-\d{6}\.jsonl$/;
 /** Topics très fréquents : au plus un message par seconde et par topic dans l'enregistrement. */
-const THROTTLED = ['robots/', 'ona/heartbeat', 'cp/ai/'];
+const THROTTLED = ['robots/', 'ona/heartbeat', 'cp/ai/', 'ona/trails'];
+/** La carte LiDAR complète : une copie toutes les 10 s suffit pour rejouer la mission. */
+const SLOW: Record<string, number> = { 'ona/map': 10 };
 
 function stamp(d = new Date()): string {
   const p = (n: number) => String(n).padStart(2, '0');
@@ -37,8 +39,9 @@ export class RecorderService {
 
   record(topic: string, data: unknown): void {
     const t = Date.now() / 1000;
-    if (THROTTLED.some((p) => topic.startsWith(p))) {
-      if (t - (this.lastAt.get(topic) ?? 0) < 1) return;
+    const period = SLOW[topic] ?? (THROTTLED.some((p) => topic.startsWith(p)) ? 1 : 0);
+    if (period) {
+      if (t - (this.lastAt.get(topic) ?? 0) < period) return;
       this.lastAt.set(topic, t);
     }
     try {

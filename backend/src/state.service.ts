@@ -4,7 +4,7 @@ import { dirname, resolve } from 'path';
 import { Subject, Subscription } from 'rxjs';
 import { z, ZodTypeAny } from 'zod';
 import { EventTypeConfig, ROOT, shared } from './config';
-import { isoToEpoch, localToLatLon } from './geo';
+import { anchor, isoToEpoch, localToLatLon, setAnchor } from './geo';
 import { JournalLevel, JournalService } from './journal.service';
 import { MqttMessage, MqttService } from './mqtt.service';
 import { RecorderService } from './recorder.service';
@@ -16,6 +16,10 @@ import {
   HeartbeatSchema,
   MissionSchema,
   MissionUpdate,
+  OnaMap,
+  OnaMapSchema,
+  OnaSiteSchema,
+  OnaTrailsSchema,
   Robot,
   RobotSchema,
   TargetSchema,
@@ -93,6 +97,12 @@ export class StateService implements OnModuleInit, OnModuleDestroy {
   private readonly plans: Plan[] = [];
   private readonly seenEvents = new Set<string>();
   private ai?: { data: AiResult; received_at: number };
+  /** Carte LiDAR (diffusée à part, seulement quand elle change) et traces des balises RFID. */
+  private lidarMap: OnaMap | null = null;
+  private trails: Record<string, [number, number][]> = {};
+  private onaOrigin: [number, number] | null = null;
+  readonly map$ = new Subject<OnaMap | null>();
+  readonly site$ = new Subject<{ lat: number; lon: number }>();
   private lastHeartbeat?: number;
   private lastOnaMessage?: number;
   private rejected = 0;
@@ -139,6 +149,9 @@ export class StateService implements OnModuleInit, OnModuleDestroy {
         points: [...this.points.values()],
         missions: [...this.missions.values()],
         plans: this.plans,
+        map: this.lidarMap,
+        trails: this.trails,
+        origin: this.onaOrigin,
       };
       writeFileSync(`${STATE_FILE}.tmp`, JSON.stringify(data), 'utf8');
       renameSync(`${STATE_FILE}.tmp`, STATE_FILE);
@@ -158,6 +171,13 @@ export class StateService implements OnModuleInit, OnModuleDestroy {
       for (const p of data.points ?? []) if (p && typeof p.id === 'string') this.points.set(p.id, p);
       for (const m of data.missions ?? []) if (m && typeof m.id === 'string') this.missions.set(m.id, m);
       for (const pl of data.plans ?? []) if (pl && typeof pl.plan_id === 'string') this.plans.push(pl);
+      const map = OnaMapSchema.safeParse(data.map);
+      if (map.success) this.lidarMap = map.data;
+      if (data.trails && typeof data.trails === 'object') this.trails = data.trails;
+      if (Array.isArray(data.origin) && data.origin.length === 2) {
+        this.onaOrigin = [Number(data.origin[0]), Number(data.origin[1])];
+        setAnchor(this.onaOrigin[0], this.onaOrigin[1]);
+      }
       if (this.points.size || this.missions.size) {
         this.journal.record({
           kind: 'system', level: 'info', actor: 'système', action: 'state_restored',
@@ -179,6 +199,9 @@ export class StateService implements OnModuleInit, OnModuleDestroy {
     this.lastStatus.clear();
     this.rejectNoticeAt.clear();
     this.ai = undefined;
+    this.lidarMap = null;
+    this.trails = {};
+    this.map$.next(null);
     this.dirty = true;
     this.saveState();
   }
@@ -291,6 +314,27 @@ export class StateService implements OnModuleInit, OnModuleDestroy {
         this.missions.set(d.id, { ...d, received_at: t });
         if (this.missions.size > 200) this.missions.delete(this.missions.keys().next().value as string);
       }
+    } else if (topic === 'ona/map') {
+      const m = this.parse(topic, OnaMapSchema, raw);
+      if (m) {
+        this.lidarMap = m;
+        this.map$.next(m);
+      }
+    } else if (topic === 'ona/trails') {
+      const d = this.parse(topic, OnaTrailsSchema, raw);
+      if (d) this.trails = d.trails as Record<string, [number, number][]>;
+    } else if (topic === 'ona/site') {
+      const d = this.parse(topic, OnaSiteSchema, raw);
+      if (d) {
+        this.onaOrigin = [d.origin[0], d.origin[1]];
+        if (setAnchor(d.origin[0], d.origin[1])) {
+          this.journal.record({
+            kind: 'system', level: 'info', actor: 'ONA', action: 'site_origin',
+            text: `Origine GPS du repère reçue de l'ONA : ${d.origin[0].toFixed(6)}, ${d.origin[1].toFixed(6)}`,
+          });
+          this.site$.next({ lat: d.origin[0], lon: d.origin[1] });
+        }
+      }
     } else if (topic === 'cp/ai/priorities') {
       const ai = this.parse(topic, AiSchema, raw);
       if (ai) this.ai = { data: ai, received_at: t };
@@ -332,6 +376,14 @@ export class StateService implements OnModuleInit, OnModuleDestroy {
     const p = this.points.get(targetId);
     if (!p) return null;
     return { id: p.id, kind: p.kind, beaconId: p.kind === 'beacon' ? p.id : null, pos: { x: p.x, y: p.y } };
+  }
+
+  currentMap(): OnaMap | null {
+    return this.lidarMap;
+  }
+
+  currentAnchor(): { lat: number; lon: number } {
+    return { lat: anchor.lat, lon: anchor.lon };
   }
 
   aiProposal(): string[] {
@@ -414,7 +466,8 @@ export class StateService implements OnModuleInit, OnModuleDestroy {
       const { latitude, longitude } = localToLatLon(r.pos.x, r.pos.y);
       return {
         robot_id: r.id,
-        role: r.id,
+        // writer1, writer2... sont des Writers ; executor est l'Executor
+        role: r.id.startsWith('writer') ? 'writer' : r.id.startsWith('executor') ? 'executor' : r.id,
         x: r.pos.x,
         y: r.pos.y,
         latitude,
@@ -469,6 +522,16 @@ export class StateService implements OnModuleInit, OnModuleDestroy {
         : null,
       missions,
       plans: [...this.plans].reverse(),
+      trails: Object.fromEntries(
+        Object.entries(this.trails).map(([w, pts]) => [
+          w,
+          pts.map(([x, y]) => {
+            const g = localToLatLon(x, y);
+            return [g.latitude, g.longitude] as [number, number];
+          }),
+        ]),
+      ),
+      has_map: !!this.lidarMap,
     };
   }
 

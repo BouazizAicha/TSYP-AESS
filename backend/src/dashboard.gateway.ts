@@ -48,6 +48,11 @@ export class DashboardGateway implements OnGatewayInit, OnGatewayConnection {
   afterInit(): void {
     this.state.snapshot$.subscribe((snap) => this.server.to('authenticated').emit('snapshot', snap));
     this.journal.entries$.subscribe((e) => this.server.to('authenticated').emit('journal', e));
+    // Carte LiDAR : envoyée seulement quand elle change (elle peut peser quelques dizaines de Ko)
+    this.state.map$.subscribe((m) => this.server.to('authenticated').emit('map', m));
+    this.state.site$.subscribe((a) =>
+      this.server.to('authenticated').emit('site', { ...(settings.site ?? {}), anchor: { ...(settings.site?.anchor ?? {}), ...a }, plan: null }),
+    );
     // Déconnexion : fermer immédiatement les WebSocket ouverts avec le jeton révoqué
     this.auth.revoked$.subscribe(async (jti) => {
       for (const socket of await this.server.in('authenticated').fetchSockets()) {
@@ -65,14 +70,23 @@ export class DashboardGateway implements OnGatewayInit, OnGatewayConnection {
       client.emit('hello', {
         user: { username: user.username, role: user.role },
         event_types: Object.fromEntries(Object.entries(shared.event_types).map(([k, v]) => [k, v.label])),
-        site: settings.site,
+        site: this.siteNow(),
         journal: this.journal.recent(100),
       });
       client.emit('snapshot', this.state.snapshot());
+      const map = this.state.currentMap();
+      if (map) client.emit('map', map);
     } catch {
       client.emit('auth_error', 'Session invalide ou expirée');
       client.disconnect(true);
     }
+  }
+
+  /** Site affiché : ancre GPS donnée par l'ONA si elle l'a envoyée ; pas de plan dessiné si la carte vient du LiDAR. */
+  private siteNow() {
+    const a = this.state.currentAnchor();
+    const base = settings.site ?? {};
+    return { ...base, anchor: { ...(base.anchor ?? {}), lat: a.lat, lon: a.lon } };
   }
 
   /** Enveloppe de commande de la phase 1, signée par le poste de commandement. */

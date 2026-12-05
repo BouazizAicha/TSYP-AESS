@@ -8,6 +8,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       ros-humble-tf2-ros \
       ros-humble-diagnostic-msgs \
       python3-pip \
+      python3-numpy \
     && rm -rf /var/lib/apt/lists/*
 
 # paho-mqtt 2.x + cryptography (TLS mutuel, signatures Ed25519)

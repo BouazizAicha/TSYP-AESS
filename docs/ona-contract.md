@@ -62,3 +62,19 @@ Ajout phase 2 : `/viz/map` (GeoJSON), `/viz/robots/<id>/fix` et des lignes `/dia
 - Le champ `event_type` des cibles (sans lui, une cible est classée « Cible » avec un poids par défaut).
 - Le sens de `orientation` (supposé : degrés, sens trigonométrique depuis l'est).
 - Les coordonnées GPS du point d'ancrage (`config/site.json` et `ANCHOR_LAT/ANCHOR_LON` du bridge).
+
+## Phase 2 : simulation de l'équipe (living_map_ws) et carte LiDAR
+
+Le pont (`ros2/ros_mqtt_bridge.py`) reconnaît aussi le JSON agrégé publié par `living_map/ona_gateway.py`
+sur `/ona/parsed_targets` (`{stamp, origin, targets, trails}`). Conversion : `ros2/livmap_core.py`.
+
+| Topic MQTT | Contenu | Fréquence |
+|---|---|---|
+| `targets/<type>-<writer>-<seq>` | une cible par événement HUMAN / FIRE / HAZARD (`eventType` : victim, fire, hazard), position de l'événement (`ex`, `ey`) | à chaque changement + keepalive 3 s |
+| `robots/<nom>` | pose de `writer1`, `writer2`, `executor` (`/<nom>/odom`) ; variable `ROBOTS` | 2 Hz |
+| `ona/map` | carte construite au fil des scans LiDAR (`/<nom>/scan`) : grille d'occupation `{res, x0, y0, w, h, encoding: "u8-zlib-base64", data}`, cellules 0 inconnu / 1 libre / 2 mur, ligne 0 = sud | toutes les 2 s si elle a changé |
+| `ona/trails` | `{trails: {writer1: [[x, y], ...]}}` : balises RFID déposées, dans l'ordre | toutes les 2 s |
+| `ona/site` | `{origin: [lat, lon]}` : origine GPS du repère (mission.yaml) ; le poste l'utilise pour placer la carte | toutes les 10 s |
+
+Tous ces messages sont signés par l'ONA (Ed25519), comme les autres. Repère : celui de l'ONA (= monde Gazebo),
+en mètres, origine à l'entrée. Aucun plan n'est fourni à l'avance : la carte vient uniquement du LiDAR.

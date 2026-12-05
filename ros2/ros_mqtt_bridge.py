@@ -14,6 +14,12 @@ Pont ROS 2 (Humble) <-> MQTT pour le Command Post.
     cmd/assign-mission  -> /executor/mission  (l'Executor se deplace jusqu'a la balise)
     cmd/cancel-mission  -> /executor/mission  {"cancel": true}
 
+  Simulation de l'equipe (living_map_ws, Gazebo) - phase 2 :
+    /ona/parsed_targets (JSON agrege de ona_gateway) -> targets/<type>-<writer>-<seq> + ona/trails + ona/site
+    /<robot>/odom (writer1, writer2, executor...)    -> robots/<robot>   (2 Hz)
+    /<robot>/scan (LiDAR)                            -> ona/map  : carte construite au fil des scans (toutes les 2 s)
+    Robots suivis : variable ROBOTS (def. writer1,writer2,executor).
+
 Securite (phase 2) :
   - connexion MQTT en TLS mutuel (certificat client ona_bridge + mot de passe), voir scripts/setup.py ;
   - chaque message publie est signe (Ed25519, cle privee de l'ONA) ;
@@ -42,6 +48,7 @@ from sensor_msgs.msg import BatteryState, LaserScan
 from std_msgs.msg import String
 
 import bridge_core as core
+import livmap_core as lm
 import zone
 
 # pycommon (securite) : a cote de ce fichier dans le conteneur (/app), ou a la racine du depot
@@ -67,6 +74,9 @@ def guarded(fn):
 KEEPALIVE_S = 3.0      # republie cibles/robots (ts d'origine) : backend et late joiners convergent
 BEACON_KEEPALIVE_S = 5.0
 TARGET_TTL_S = 180.0   # on arrete de republier une cible apres 3 min sans nouvelle
+MAP_PERIOD_S = 2.0     # carte LiDAR envoyee au plus toutes les 2 s (seulement si elle a change)
+SCAN_PERIOD_S = 0.4    # un scan integre toutes les 0,4 s par robot (largement assez a 0,35 m/s)
+LIDAR_DX = float(os.environ.get('LIDAR_DX', '-0.03'))   # LiDAR 3 cm derriere le centre (writer_v1.urdf)
 
 
 class MqttOut:
@@ -140,6 +150,30 @@ class RosMqttBridge(Node):
         self.targets = {}   # topic -> [payload, derniere publication, derniere reception]
         self.n_targets_in = 0
 
+        # --- Simulation de l'equipe (living_map_ws) : plusieurs robots, carte LiDAR ---
+        self.robot_names = [n for n in (x.strip() for x in os.environ.get('ROBOTS', 'writer1,writer2,executor').split(','))
+                            if n and n.replace('_', '').isalnum()]
+        self.poses = {}        # nom -> (x, y, yaw, t)
+        self.states = {}       # nom -> etat (texte publie par le robot)
+        self.last_scan = {}
+        self.grid = lm.OccupancyGrid(res=float(os.environ.get('MAP_RES', '0.05')))
+        self.map_sent_version = -1
+        self.last_map_pub = 0.0
+        self.trails = {}
+        self.livmap_ts = {}    # topic -> horodatage de la 1re reception
+        self.last_trails_pub = 0.0
+        self.origin = None
+        self.last_site_pub = 0.0
+        for name in self.robot_names:
+            self.create_subscription(Odometry, f'/{name}/odom', lambda m, n=name: self.on_robot_odom(n, m),
+                                     qos_profile_sensor_data)
+            self.create_subscription(LaserScan, f'/{name}/scan', lambda m, n=name: self.on_robot_scan(n, m),
+                                     qos_profile_sensor_data)
+            if name != 'executor':
+                self.create_subscription(String, f'/{name}/explorer_status',
+                                         lambda m, n=name: self.states.__setitem__(n, m.data[:48]), 10)
+        self.get_logger().info(f'robots suivis (odom + LiDAR) : {self.robot_names}')
+
         self.create_subscription(String, '/ona/parsed_targets', self.on_target, 10)
         self.create_subscription(String, '/ona/beacons', self.on_beacon, 10)
         self.create_subscription(Odometry, '/odom', self.on_odom, 10)
@@ -156,6 +190,7 @@ class RosMqttBridge(Node):
         self.create_timer(1.0, self.tick_watchdog)
         self.create_timer(0.2, self.tick_commands)
         self.create_timer(1.0, self.tick_heartbeat)
+        self.create_timer(0.5, self.tick_map)
         self.heartbeat_seq = 0
         self.plan = []          # etapes restantes du plan envoye par le poste de commandement
         self.plan_id = None
@@ -164,6 +199,13 @@ class RosMqttBridge(Node):
     @guarded
     def on_target(self, msg):
         now = time.time()
+        try:
+            raw = json.loads(msg.data)
+        except ValueError:
+            raw = None
+        if lm.is_livmap(raw):
+            self.on_livmap_targets(raw, now)
+            return
         res = core.parse_target_message(msg.data, now)
         if res is None:
             self.get_logger().warn(f'cible ignoree (JSON invalide) : {msg.data[:80]}')
@@ -174,6 +216,59 @@ class RosMqttBridge(Node):
         self.n_targets_in += 1
         if self.n_targets_in == 1:
             self.get_logger().info(f'1re cible recue -> {topic}')
+
+    def on_livmap_targets(self, raw, now):
+        """JSON agrege de living_map/ona_gateway.py : toutes les cibles + les traces de balises RFID."""
+        targets, trails, origin = lm.convert_livmap(raw, now)
+        for topic, payload in targets:
+            # horodatage fixe des la 1re reception : le message ne change que si la cible change vraiment
+            payload['ts'] = self.livmap_ts.setdefault(topic, payload['ts'])
+            known = topic in self.targets
+            prev = self.targets.get(topic)
+            # republie seulement si nouveau ou modifie (sinon le keepalive s'en charge)
+            if not known or prev[0] != payload:
+                self.targets[topic] = [payload, now, now]
+                self.out.publish(topic, payload)
+                if not known:
+                    self.get_logger().info(f'nouvelle cible ONA -> {topic}')
+            else:
+                prev[2] = now
+        self.trails = trails
+        if now - self.last_trails_pub >= 2.0:
+            self.last_trails_pub = now
+            self.out.publish('ona/trails', {'trails': self.trails, 'ts': lm.iso_utc(now)})
+        if origin and (origin != self.origin or now - self.last_site_pub >= 10.0):
+            self.origin = origin
+            self.last_site_pub = now
+            self.out.publish('ona/site', {'origin': origin, 'ts': lm.iso_utc(now)})
+
+    # ---------- robots de living_map_ws : odometrie + LiDAR ----------
+    @guarded
+    def on_robot_odom(self, name, msg):
+        p, q = msg.pose.pose.position, msg.pose.pose.orientation
+        self.poses[name] = (p.x, p.y, core.quat_to_yaw(q.x, q.y, q.z, q.w), time.time())
+
+    @guarded
+    def on_robot_scan(self, name, msg):
+        now = time.time()
+        pose = self.poses.get(name)
+        if pose is None or now - pose[3] > 1.0 or now - self.last_scan.get(name, 0.0) < SCAN_PERIOD_S:
+            return
+        self.last_scan[name] = now
+        self.grid.integrate(pose[0], pose[1], pose[2], msg.ranges, msg.angle_min, msg.angle_increment,
+                            msg.range_min, msg.range_max, sensor_dx=LIDAR_DX)
+
+    @guarded
+    def tick_map(self):
+        now = time.time()
+        if self.grid.version != self.map_sent_version and now - self.last_map_pub >= MAP_PERIOD_S:
+            m = self.grid.to_message(now)
+            if m:
+                self.out.publish('ona/map', m)
+                self.map_sent_version = self.grid.version
+                self.last_map_pub = now
+                if self.grid.scans and self.map_sent_version > 0 and m['scans'] <= 10:
+                    self.get_logger().info(f"carte LiDAR : {m['w']}x{m['h']} cellules ({len(m['data'])} octets)")
 
     # ---------- /ona/beacons ----------
     @guarded
@@ -241,8 +336,10 @@ class RosMqttBridge(Node):
         try:
             st = json.loads(msg.data)
         except ValueError:
-            return
+            st = None
         if not isinstance(st, dict):
+            # living_map_ws : l'Executor publie son etat en texte (ex. GO_FIRE, DELIVER...)
+            self.exec_status = {**self.exec_status, 'state': msg.data.strip().lower()[:48]}
             return
         self.exec_status = st
         now = time.time()
@@ -346,6 +443,10 @@ class RosMqttBridge(Node):
         self.missions.current = None
         self.beacons.clear()
         self.targets.clear()
+        self.grid.reset()
+        self.map_sent_version = -1
+        self.trails = {}
+        self.livmap_ts = {}
         self.dispatch = core.AutoDispatcher(enabled=self.dispatch.enabled)
         if notify:
             self.reset_pub.publish(String(data='reset'))
@@ -390,6 +491,14 @@ class RosMqttBridge(Node):
             topic, payload = core.make_telemetry(
                 'executor', self.exec_pos, self.exec_theta, self.exec_status.get('battery'),
                 str(self.exec_status.get('state', 'unknown')), self.exec_t)
+            self.out.publish(topic, payload)
+        for name, (x, y, yaw, t) in self.poses.items():
+            if name == 'executor' and self.exec_t is not None:
+                continue   # deja publie ci-dessus (avec l'etat de mission)
+            state = self.states.get(name, 'exploring' if name.startswith('writer') else 'unknown')
+            if name == 'executor':
+                state = str(self.exec_status.get('state', state))
+            topic, payload = core.make_telemetry(name, (x, y), yaw, None, state, t)
             self.out.publish(topic, payload)
         # keepalive (ts d'origine conserve) : cibles, balises, mission
         for t, rec in list(self.targets.items()):

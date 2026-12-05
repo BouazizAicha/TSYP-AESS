@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { io, Socket } from 'socket.io-client';
 import { backendUrl, fmtAge, robotState } from '@/lib/format';
 import { situation } from '@/lib/explain';
-import type { AiTarget, JournalEntry, Level, SessionUser, SiteConfig, Snapshot } from '@/lib/types';
+import type { AiTarget, JournalEntry, LidarMap, Level, SessionUser, SiteConfig, Snapshot } from '@/lib/types';
 import Journal from './Journal';
 import MapView from './MapView';
 import MissionPanel from './MissionPanel';
@@ -45,6 +45,7 @@ export default function Dashboard({ token, user, onLogout }: Props) {
   const [override, setOverride] = useState<{ id: string; n: number } | null>(null);
   const [guide, setGuide] = useState(true);
   const [resetKey, setResetKey] = useState(0);
+  const [lidarMap, setLidarMap] = useState<LidarMap | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetMsg, setResetMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -79,6 +80,8 @@ export default function Dashboard({ token, user, onLogout }: Props) {
       setSite(h.site ?? null);
     });
     socket.on('snapshot', (s: Snapshot) => setSnap(s));
+    socket.on('map', (m: LidarMap | null) => setLidarMap(m));
+    socket.on('site', (s: SiteConfig) => setSite(s));
     socket.on('journal', (e: JournalEntry) => setJournal((j) => [e, ...j].slice(0, 200)));
     socket.on('auth_error', (msg: string) => onLogout(msg));
     // Réinitialisation (par n'importe quel opérateur) : tous les écrans repartent d'une carte vide
@@ -86,6 +89,7 @@ export default function Dashboard({ token, user, onLogout }: Props) {
       setSelected(null);
       setOverride(null);
       setResetKey((k) => k + 1);
+      setLidarMap(null);
     });
     return () => {
       socket.disconnect();
@@ -135,7 +139,11 @@ export default function Dashboard({ token, user, onLogout }: Props) {
   }, [snap?.ai]);
 
   const link = snap ? LINK[snap.link.status] : LINK.UNKNOWN;
-  const writer = snap?.robots.find((r) => r.role === 'writer');
+  const writers = (snap?.robots ?? []).filter((r) => r.role === 'writer');
+  const writer = writers.length > 1
+    ? [...writers].sort((a, b) => ['LIVE', 'STALE', 'LOST'].indexOf(b.status) - ['LIVE', 'STALE', 'LOST'].indexOf(a.status))[0]
+    : writers[0];
+  const writersLive = writers.filter((r) => r.status === 'LIVE').length;
   const executor = snap?.robots.find((r) => r.role === 'executor');
   const aiStale = !snap?.ai || snap.ai.age_s > 5;
   const isOperator = user.role === 'operator';
@@ -177,8 +185,12 @@ export default function Dashboard({ token, user, onLogout }: Props) {
           <RuxMonitoringIcon
             icon="satellite-transmit"
             status={robotLevel(writer)}
-            label="Writer"
-            sublabel={writer ? (writer.status === 'LOST' ? 'perdu' : robotState(writer.state).text) : 'absent'}
+            label={writers.length > 1 ? 'Writers' : 'Writer'}
+            sublabel={
+              writers.length > 1
+                ? `${writersLive}/${writers.length} en ligne`
+                : writer ? (writer.status === 'LOST' ? 'perdu' : robotState(writer.state).text) : 'absent'
+            }
             size="small"
           />
           <RuxMonitoringIcon
@@ -268,6 +280,8 @@ export default function Dashboard({ token, user, onLogout }: Props) {
             targets={snap?.targets ?? []}
             robots={snap?.robots ?? []}
             resetKey={resetKey}
+            lidarMap={lidarMap}
+            trails={snap?.trails}
             aiById={aiById}
             selected={selected}
             onSelect={setSelected}
