@@ -84,6 +84,12 @@ topic write cp/ai/#
 """
 
 
+
+def _not_after(cert):
+    """Fin de validité en UTC, quelle que soit la version de cryptography (Ubuntu 22.04 fournit la 3.4)."""
+    v = getattr(cert, "not_valid_after_utc", None)
+    return v if v is not None else cert.not_valid_after.replace(tzinfo=dt.timezone.utc)
+
 def mosquitto_hash(password: str, iterations: int = 101) -> str:
     """Hash au format Mosquitto 2 ($7$ = PBKDF2-SHA512), identique à mosquitto_passwd."""
     salt = os.urandom(12)
@@ -237,7 +243,7 @@ def renew_server_cert(hosts: list[str]) -> None:
         .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
         .not_valid_before(now - dt.timedelta(minutes=5))
-        .not_valid_after(min(now + dt.timedelta(days=365), ca_cert.not_valid_after_utc))
+        .not_valid_after(min(now + dt.timedelta(days=365), _not_after(ca_cert)))
         .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
         .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
         .add_extension(x509.KeyUsage(digital_signature=True, key_encipherment=False, key_cert_sign=False,

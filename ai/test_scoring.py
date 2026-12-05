@@ -43,6 +43,15 @@ class DecisionEngineTest(unittest.TestCase):
         self.assertEqual(ids[0], "F-1")
         self.assertLess(ids.index("T-near"), ids.index("T-far"))
 
+    def test_restarted_source_is_accepted_and_flags_do_not_pile_up(self):
+        self.e.ingest(msg("V-1", "victim", self.now + 100), self.now)
+        for k in range(10):                                   # simulation relancée : horodatage plus ancien, répété
+            self.e.ingest(msg("V-1", "victim", self.now + 10, dy=3), self.now + k)
+            t = self.by_id(self.e.evaluate(self.now + k), "V-1")
+            self.assertLessEqual(len(t["flags"]), 5)
+        self.assertTrue(any("redémarrée" in f for f in t["flags"]))
+        self.assertEqual(self.e.tracks["V-1"].report.timestamp, self.now + 10)
+
     def test_forgets_targets_no_longer_published(self):
         self.e.ingest(msg("OLD", "victim", self.now), self.now)
         self.e.ingest(msg("NEW", "victim", self.now), self.now)

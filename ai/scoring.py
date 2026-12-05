@@ -57,6 +57,12 @@ class Report:
 class Track:
     report: Report
     seen: float = 0.0          # dernière réception (horloge du poste)
+    older: tuple | None = None # (horodatage, nombre) : messages plus anciens reçus à la suite
+
+    def flag(self, expire_at: float, text: str) -> None:
+        """Une alerte n'apparaît qu'une fois (son délai est prolongé), et 5 au plus par cible."""
+        self.flags = [(e, t) for e, t in self.flags if t != text] + [(expire_at, text)]
+        del self.flags[:-5]
     outlier: Report | None = None
     flags: list[tuple[float, str]] = field(default_factory=list)  # (expire_at, texte)
 
@@ -89,15 +95,24 @@ class DecisionEngine:
         if track is None:
             self.tracks[r.target_id] = track = Track(report=r, seen=now)
             if r.timestamp > now + 5:
-                track.flags.append((now + ttl, "Horodatage dans le futur : horloges à vérifier"))
+                track.flag(now + ttl, "Horodatage dans le futur : horloges à vérifier")
             return
 
         prev = track.report
         if r.timestamp > now + 5:
-            track.flags.append((now + ttl, "Horodatage dans le futur : horloges à vérifier"))
+            track.flag(now + ttl, "Horodatage dans le futur : horloges à vérifier")
         if r.timestamp < prev.timestamp:
-            track.flags.append((now + ttl, "Message plus ancien que le précédent : rejeu possible"))
+            # Un message isolé plus ancien = rejeu possible (écarté). Le même, reçu 3 fois de suite = la source a
+            # redémarré (simulation relancée, carte réinitialisée) : on accepte la nouvelle version.
+            n = track.older[1] + 1 if track.older and track.older[0] == r.timestamp else 1
+            track.older = (r.timestamp, n)
+            if n < 3:
+                track.flag(now + ttl, "Message plus ancien que le précédent : rejeu possible")
+                return
+            track.report, track.outlier, track.older = r, None, None
+            track.flags = [(now + ttl, "Source redémarrée : nouvelle version de la cible acceptée")]
             return
+        track.older = None
 
         dt = max(r.timestamp - prev.timestamp, 1e-3)
         d = distance_m(prev.lat, prev.lon, r.lat, r.lon)
@@ -107,11 +122,10 @@ class DecisionEngine:
             # Saut impossible : on garde l'ancienne position, sauf si le message suivant confirme le saut
             if track.outlier and distance_m(track.outlier.lat, track.outlier.lon, r.lat, r.lon) <= tolerance:
                 track.report, track.outlier = r, None
-                track.flags.append((now + ttl, f"Déplacement confirmé de {d:.0f} m : position mise à jour"))
+                track.flag(now + ttl, f"Déplacement confirmé de {d:.0f} m : position mise à jour")
             else:
                 track.outlier = r
-                track.flags.append((now + ttl,
-                                    f"Saut de position de {d:.0f} m en {dt:.0f} s (max {vmax:g} m/s) : message écarté"))
+                track.flag(now + ttl, f"Saut de position de {d:.0f} m en {dt:.0f} s (max {vmax:g} m/s) : message écarté")
             return
         track.report, track.outlier = r, None
 
