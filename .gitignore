@@ -40,3 +40,6 @@ living_map_ws/build/
 living_map_ws/install/
 living_map_ws/log/
 logs/gazebo.txt
+
+# Fichiers de travail de Claude (ne pas publier)
+Claude outputs/
