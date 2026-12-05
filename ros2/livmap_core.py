@@ -147,13 +147,17 @@ class RadioContact:
     sa mission : il ne reparle à l'ONA qu'à l'entrée (premier nœud, l'ONA elle-même).
     """
 
-    def __init__(self, nodes, radius: float = 1.0):
+    def __init__(self, nodes, radius: float = 1.0, ona_radius: float = 3.0):
         self.nodes = list(nodes)
         self.radius = radius
+        self.ona_radius = ona_radius   # l'ONA, à l'entrée, a une antenne plus puissante que les relais
 
     def in_contact(self, name: str, x: float, y: float) -> bool:
-        nodes = self.nodes[:1] if name.startswith('executor') else self.nodes
-        return any(math.hypot(x - nx, y - ny) < self.radius for nx, ny in nodes)
+        if self.nodes and math.hypot(x - self.nodes[0][0], y - self.nodes[0][1]) < self.ona_radius:
+            return True                # zone de l'entrée : à portée de l'ONA
+        if name.startswith('executor'):
+            return False               # l'Executor n'a pas de radio dans la zone
+        return any(math.hypot(x - nx, y - ny) < self.radius for nx, ny in self.nodes[1:])
 
 
 class ScanBuffer:
@@ -179,28 +183,24 @@ class ScanBuffer:
         self.items.clear()
 
 
-def plan_to_mission(proposal: dict, ids: list, plan_id: str, by: str) -> dict | None:
+def briefing_order(mission: dict, priority=(2, 1)) -> list:
     """
-    Mission validée au poste -> format lu par living_map/executor.py sur /ona/mission :
-    seulement les cibles choisies par l'opérateur, dans SON ordre (cp_order). Une cible que l'ONA
-    jugeait périmée (RESCOUT) mais que l'opérateur garde est forcée ACTIVE : l'humain décide.
+    Briefing remis par l'ONA à l'Executor (/ona/mission) -> identifiants des cibles dans l'ordre où
+    l'Executor va les traiter. Même règle que living_map/executor.py : cibles ACTIVE pour lesquelles il
+    emporte quelque chose (1 blessé : kit médical, 2 feu : balle extinctrice), d'abord par priorité
+    (feu avant blessé), puis par confiance décroissante. Le poste ne fait qu'afficher : il ne décide rien.
     """
-    if not isinstance(proposal, dict) or not isinstance(proposal.get('targets'), list):
-        return None
-    by_ref = {(str(t.get('writer')), int(_f(t.get('seq'), -1))): t for t in proposal['targets'] if isinstance(t, dict)}
-    chosen = []
-    for tid in ids:
-        m = re.fullmatch(r'(victim|fire|hazard)-(.+)-(\d+)', str(tid))
-        if not m:
-            continue
-        t = by_ref.get((m.group(2), int(m.group(3))))
-        if t is not None:
-            chosen.append({**t, 'status': 'ACTIVE'})
-    if not chosen:
-        return None
-    return {'targets': chosen, 'trails': proposal.get('trails', {}),
-            'cp_order': [[t['writer'], t['seq']] for t in chosen],
-            'approved_by': by, 'plan_id': plan_id}
+    if not isinstance(mission, dict) or not isinstance(mission.get('targets'), list):
+        return []
+    rank = {c: i for i, c in enumerate(priority)}
+    active = [t for t in mission['targets'] if isinstance(t, dict) and t.get('status') == 'ACTIVE'
+              and int(_f(t.get('event_code'), 0) or 0) in (1, 2)]
+    active.sort(key=lambda t: (rank.get(int(_f(t.get('event_code'), 0) or 0), 99), -(_f(t.get('pod'), 0.0) or 0.0)))
+    out = []
+    for t in active:
+        writer = _ID.sub('', str(t.get('writer', 'w')))[:32] or 'w'
+        out.append(f"{EVENT_TYPES[int(_f(t.get('event_code'), 0))]}-{writer}-{int(_f(t.get('seq'), 0) or 0)}")
+    return out
 
 
 # --------------------------------------------------------------------------- living_map_ws -> contrat MQTT

@@ -109,11 +109,11 @@ export function humanContext(t: TargetView, ai: AiTarget, snap: Snapshot | null)
   const outage = link.heartbeat_age_s ?? 0;
   // La coupure n'explique l'âge que si elle dure depuis une bonne partie de cet âge
   if ((link.status === 'LOST' || link.status === 'DEGRADED') && outage >= 0.5 * t.age_s) {
-    return `Le lien ONA est ${link.status === 'LOST' ? 'coupé' : 'dégradé'} depuis ${age(outage)}. Cette information vieillit peut-être à cause de la coupure, pas du terrain : l’IA ne fait pas la différence. Si vous jugez la cible toujours valable, vous pouvez la passer en tête.`;
+    return `Le lien ONA est ${link.status === 'LOST' ? 'coupé' : 'dégradé'} depuis ${age(outage)}. Cette information vieillit peut-être à cause de la coupure, pas du terrain : l’IA ne fait pas la différence. Gardez-le en tête pour lire la carte.`;
   }
   const writer = snap.robots.find((r) => r.role === 'writer');
   if (writer && writer.status === 'LOST') {
-    return 'Le Writer est perdu : personne ne peut rafraîchir cette information. Elle reste sur la carte (la mémoire survit au robot), mais son âge augmente. À vous de juger si elle reste prioritaire.';
+    return 'Le Writer est perdu : personne ne peut rafraîchir cette information. Elle reste sur la carte (la mémoire survit au robot), mais son âge augmente.';
   }
   return null;
 }

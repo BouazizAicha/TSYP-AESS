@@ -120,6 +120,15 @@ export const OnaTrailsSchema = z.object({
   ts: iso,
 });
 
+/** Briefing que l'ONA a remis à l'Executor (cibles dans l'ordre où il les traitera) : affiché, jamais modifié. */
+export const OnaBriefingSchema = z.object({
+  missionId: id,
+  targets: z.array(id).max(50),
+  status: z.enum(['pending', 'active', 'done']),
+  ts: iso,
+});
+export type OnaBriefing = z.infer<typeof OnaBriefingSchema>;
+
 /** Point GPS de l'origine du repère local, donné par l'ONA (mission.yaml : origin_lat / origin_lon). */
 export const OnaSiteSchema = z.object({
   origin: z.tuple([z.number().min(-90).max(90), z.number().min(-180).max(180)]),

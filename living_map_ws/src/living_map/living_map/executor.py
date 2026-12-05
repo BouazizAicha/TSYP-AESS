@@ -150,9 +150,6 @@ class Executor(Node):
                                        f"is stale (PoD={t['pod']:.2f}) -> RE-SCOUT directive, skipped")
         rank = {c: i for i, c in enumerate(self.priority)}
         self.queue = sorted(active, key=lambda t: (rank.get(t['event_code'], 99), -t['pod']))
-        order = {tuple(o): i for i, o in enumerate(m.get('cp_order') or [])}
-        if order:   # ordre validé par l'opérateur au poste de commandement
-            self.queue = sorted(active, key=lambda t: order.get((t['writer'], t['seq']), 99))
         self.build_graph()
         self.destroy_subscription(self.brief_sub)
         self.get_logger().warn(f'BRIEFING received: {len(self.queue)} target(s) '

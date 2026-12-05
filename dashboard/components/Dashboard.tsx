@@ -43,7 +43,6 @@ export default function Dashboard({ token, user, onLogout }: Props) {
   const [selected, setSelected] = useState<string | null>(null);
   const [site, setSite] = useState<SiteConfig | null>(null);
   const [tab, setTab] = useState<'targets' | 'mission' | 'journal'>('targets');
-  const [override, setOverride] = useState<{ id: string; n: number } | null>(null);
   const [guide, setGuide] = useState(true);
   const [resetKey, setResetKey] = useState(0);
   const [lidarMap, setLidarMap] = useState<LidarMap | null>(null);
@@ -65,10 +64,7 @@ export default function Dashboard({ token, user, onLogout }: Props) {
       /* rien */
     }
   };
-  const prioritize = useCallback((id: string) => {
-    setOverride((o) => ({ id, n: (o?.n ?? 0) + 1 }));
-    setTab('mission');
-  }, []);
+
   const socketRef = useRef<Socket | null>(null);
 
   useEffect(() => {
@@ -88,7 +84,6 @@ export default function Dashboard({ token, user, onLogout }: Props) {
     // Réinitialisation (par n'importe quel opérateur) : tous les écrans repartent d'une carte vide
     socket.on('reset', () => {
       setSelected(null);
-      setOverride(null);
       setResetKey((k) => k + 1);
       setLidarMap(null);
     });
@@ -150,7 +145,6 @@ export default function Dashboard({ token, user, onLogout }: Props) {
   const aiStale = !snap?.ai || snap.ai.age_s > 5;
   const isOperator = user.role === 'operator';
   const integrity = snap?.integrity;
-  const running = (snap?.missions ?? []).filter((m) => m.status === 'active' || m.status === 'pending').length;
   const topTarget = useMemo(() => {
     const best = snap?.ai?.targets.find((a) => a.rank === 1 && a.status !== 'LOST');
     return best ? snap?.targets.find((t) => t.target_id === best.target_id) ?? null : null;
@@ -294,10 +288,16 @@ export default function Dashboard({ token, user, onLogout }: Props) {
           <div className="sitrep" role="status" aria-live="polite">
             <span className="sitrep-k">Situation</span>
             <strong>{situation(snap)}</strong>
-            {topTarget && (
+            {snap?.briefing ? (
+              <span className={`sitrep-next${snap.briefing.status === 'active' ? ' sitrep-go' : ''}`}>
+                {snap.briefing.status === 'pending' && 'L’Executor a reçu son briefing de l’ONA : départ imminent. '}
+                {snap.briefing.status === 'active' && 'Executor en mission dans la zone sans radio. '}
+                {snap.briefing.status === 'done' && 'Executor revenu à l’entrée : mission terminée. '}
+                <button className="linkbtn" onClick={() => setTab('mission')}>Suivre la mission →</button>
+              </span>
+            ) : topTarget && (
               <span className="sitrep-next">
-                À faire : vérifier <button className="linkbtn" onClick={() => { setSelected(topTarget.target_id); setTab('targets'); }}>{topTarget.target_id}</button>
-                {' '}puis envoyer l’Executor (onglet Mission).
+                Cible la plus urgente selon l’IA : <button className="linkbtn" onClick={() => { setSelected(topTarget.target_id); setTab('targets'); }}>{topTarget.target_id}</button>
               </span>
             )}
           </div>
@@ -308,7 +308,7 @@ export default function Dashboard({ token, user, onLogout }: Props) {
               <ol>
                 <li>La liste est <b>classée par l’IA</b> : la cible n°1 est à traiter en premier.</li>
                 <li>Cliquez sur <b>Pourquoi ?</b> pour voir en une seconde ce qui la fait monter ou baisser.</li>
-                <li><b>Vous décidez</b> : gardez l’ordre de l’IA ou changez-le, puis envoyez la mission.</li>
+                <li>Les <b>robots décident seuls</b> : l’onglet Mission montre le briefing que l’Executor a reçu et où il en est.</li>
               </ol>
               <button className="linkbtn" onClick={hideGuide}>J’ai compris</button>
             </div>
@@ -319,7 +319,7 @@ export default function Dashboard({ token, user, onLogout }: Props) {
               Cibles <span className="count">{(snap?.targets ?? []).filter((t) => t.status !== 'LOST').length}</span>
             </button>
             <button role="tab" aria-selected={tab === 'mission'} className={tab === 'mission' ? 'on' : ''} onClick={() => setTab('mission')}>
-              Mission{running > 0 && <span className="count live">{running} en cours</span>}
+              Mission{snap?.briefing?.status === 'active' && <span className="count live">en cours</span>}
             </button>
             <button role="tab" aria-selected={tab === 'journal'} className={tab === 'journal' ? 'on' : ''} onClick={() => setTab('journal')}>
               Journal
@@ -337,7 +337,6 @@ export default function Dashboard({ token, user, onLogout }: Props) {
               onSelect={setSelected}
               canAct={isOperator}
               onAck={(id) => emit('target:ack', { target_id: id })}
-              onPrioritize={prioritize}
             />
           </div>
           <div role="tabpanel" hidden={tab !== 'mission'}>
@@ -345,15 +344,11 @@ export default function Dashboard({ token, user, onLogout }: Props) {
               key={`m${resetKey}`}
               targets={snap?.targets ?? []}
               aiById={aiById}
-              proposal={snap?.ai?.mission_proposal ?? null}
+              briefing={snap?.briefing ?? null}
               executor={executor ?? null}
               missions={snap?.missions ?? []}
-              plans={snap?.plans ?? []}
-              canSend={isOperator && connected}
-              isOperator={isOperator}
-              onSend={(ids) => emit<{ ok: boolean; plan: { plan_id: string } }>('mission:send', { target_ids: ids })}
-              onCancel={() => emit('mission:cancel', {})}
-              override={override}
+              serverTime={snap?.server_time ?? Date.now() / 1000}
+              onSelect={(id) => { setSelected(id); setTab('targets'); }}
             />
           </div>
           <div role="tabpanel" hidden={tab !== 'journal'}>

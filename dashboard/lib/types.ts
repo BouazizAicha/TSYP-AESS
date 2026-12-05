@@ -126,6 +126,8 @@ export interface Snapshot {
   /** Traces des Writers (positions GPS des balises RFID déposées), par robot. */
   trails?: Record<string, [number, number][]>;
   has_map?: boolean;
+  /** Briefing remis par l'ONA à l'Executor (lecture seule : les robots décident seuls). */
+  briefing?: { mission_id: string; targets: string[]; status: 'pending' | 'active' | 'done'; since: number } | null;
 }
 
 /** Carte construite par l'ONA à partir des scans LiDAR : 0 inconnu, 1 libre, 2 mur (ligne 0 = sud). */

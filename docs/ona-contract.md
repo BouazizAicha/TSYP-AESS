@@ -84,11 +84,10 @@ calculé par l'ONA. Le poste et l'IA l'affichent tel quel : l'opérateur voit ex
 scans LiDAR restent à bord (`ScanBuffer`) et arrivent d'un coup au relais suivant. `LIVE_TELEMETRY=1` : tout en direct
 (débogage seulement).
 
-**Mission validée au poste.** Avec `cp_approval:=true` (patch `integration/patch_living_map_ws.py`), l'ONA publie son
-briefing sur `/ona/mission_proposal`. L'opérateur envoie le plan (`cmd/assign-plan`, signé) ; le pont publie sur
-`/ona/mission` (latched, format living_map) les seules cibles choisies, dans son ordre (`cp_order`), une cible RESCOUT
-gardée par l'opérateur étant forcée ACTIVE. Une fois l'Executor entré, plan et annulation sont refusés : il n'est
-plus joignable.
+**Mission décidée par les robots.** L'ONA (`ona_gateway.py`) remet le briefing à l'Executor sur `/ona/mission`. Le pont
+le lit sans le modifier et publie `ona/briefing` `{missionId, targets, status: pending|active|done, ts}` (cibles dans
+l'ordre où l'Executor les traitera) et `missions/<id>`. Le statut ne dépend que de ce que l'ONA sait : `active` dès que
+l'Executor quitte la zone de l'entrée, `done` quand il y revient. Le poste n'envoie aucun ordre aux robots.
 
 Tous ces messages sont signés par l'ONA (Ed25519), comme les autres. Repère : celui de l'ONA (= monde Gazebo),
 en mètres, origine à l'entrée. Aucun plan n'est fourni à l'avance : la carte vient uniquement du LiDAR.

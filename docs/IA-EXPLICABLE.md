@@ -7,7 +7,7 @@ Dans un système de commandement critique, une IA qui dit seulement « Allez ver
 - **Confiance aveugle** : l'opérateur suit une mauvaise recommandation, par exemple causée par une donnée périmée.
 - **Défiance totale** : l'opérateur ignore l'IA et refait tous les calculs à la main.
 
-Dans les deux cas, l'IA n'apporte rien. Notre IA (règles explicables, `ai/scoring.py`) propose toujours un classement **avec ses raisons**, et c'est l'opérateur qui décide.
+Dans les deux cas, l'IA n'apporte rien. Notre IA (règles explicables, `ai/scoring.py`) donne toujours un classement **avec ses raisons**. Elle ne commande rien : les robots décident seuls de leurs actions, l'IA aide l'opérateur à comprendre et à vérifier ce qu'il voit.
 
 ## Ce que ça apporte à l'opérateur
 
@@ -31,7 +31,7 @@ Un humain qui sait que le lien satellite vient de couper peut alors apporter le 
 - le lien ONA est coupé ou dégradé depuis assez longtemps pour expliquer l'âge de l'information ;
 - le Writer est perdu, donc personne ne peut rafraîchir l'information.
 
-L'opérateur peut alors **passer outre** en un clic (**Passer en tête de la mission**). La mission modifiée est marquée « ajout opérateur » et le plan envoyé est enregistré comme « modifié » dans le journal d'audit.
+L'opérateur interprète alors la carte en connaissance de cause (par exemple : « cette victime n'a pas bougé, c'est le lien qui est coupé »), et peut le signaler aux équipes de secours. Le poste n'envoie aucun ordre aux robots.
 
 ## Comment c'est garanti
 
@@ -43,4 +43,4 @@ L'opérateur peut alors **passer outre** en un clic (**Passer en tête de la mis
 | Une seule vérité | La confiance, l'incertitude et le statut RESCOUT viennent du Staleness Engine de l'ONA : l'IA, l'opérateur et l'Executor voient les mêmes valeurs. |
 | Limites connues | Incohérences, détections peu sûres et données trop anciennes sont affichées comme « Limite » ou « Incohérence ». |
 
-Contrôle humain : une cible que l'ONA juge trop vieille (RESCOUT) n'est jamais proposée par l'IA, mais l'opérateur peut l'ajouter en connaissance de cause ; elle part alors comme active. L'IA propose l'ordre de la mission, l'opérateur le garde, le modifie ou le remet à zéro (« Revenir à l'IA ») avant l'envoi.
+Supervision humaine : l'onglet Mission montre le briefing que l'ONA a remis à l'Executor, avec l'avis de l'IA pour chaque cible. Si les deux divergent, l'opérateur le voit et sait pourquoi.

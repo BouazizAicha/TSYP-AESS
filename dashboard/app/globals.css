@@ -294,3 +294,13 @@ h2 { font-size: 15px; letter-spacing: 0.02em; }
 .lidar-layer { image-rendering: pixelated; image-rendering: crisp-edges; }
 .lg-wall { background: #ecf1f6; border: 0; height: 4px; width: 14px; }
 .lg-tag { width: 8px; height: 8px; border-radius: 50%; background: #4dacff; border: 1px solid #101923; }
+
+.sitrep-go { color: var(--caution); font-weight: 500; }
+.sitrep-go .linkbtn { font-weight: 700; }
+
+/* Mission en lecture seule */
+.exec-card { display: flex; gap: 8px; align-items: center; padding: 8px 10px; background: var(--panel); border-radius: 4px; margin-bottom: 8px; font-size: 13px; }
+.brief-status { display: grid; grid-template-columns: 16px 1fr; gap: 8px; align-items: start; padding: 8px 10px; background: var(--panel); border-left: 4px solid var(--standby); border-radius: 3px; }
+.brief-status.lvl-normal { border-left-color: var(--normal); }
+.brief-status.lvl-off { border-left-color: var(--off); }
+p.decide { display: block; }

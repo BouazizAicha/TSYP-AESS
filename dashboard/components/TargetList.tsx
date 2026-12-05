@@ -15,7 +15,6 @@ interface Props {
   onSelect: (id: string) => void;
   canAct: boolean;
   onAck: (id: string) => Promise<unknown>;
-  onPrioritize: (id: string) => void;
 }
 
 function sortKey(t: TargetView, ai?: AiTarget): number {
@@ -26,7 +25,7 @@ function sortKey(t: TargetView, ai?: AiTarget): number {
 const fmt = (n: number) => `${n >= 0 ? '+' : '−'}${Math.abs(n).toFixed(1).replace('.0', '')}`;
 
 export default function TargetList(props: Props) {
-  const { targets, aiById, aiAvailable, snap, selected, onSelect, canAct, onAck, onPrioritize } = props;
+  const { targets, aiById, aiAvailable, snap, selected, onSelect, canAct, onAck } = props;
   const [open, setOpen] = useState<string | null>(null);
   const [showLost, setShowLost] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -134,7 +133,7 @@ export default function TargetList(props: Props) {
                   {t.rescout && (
                     <div className="note context">
                       <strong>L’ONA demande une re-exploration (RESCOUT)</strong>
-                      <p>Sa confiance est tombée sous le seuil : l’IA ne la propose pas. Si vous savez qu’elle est toujours valable, vous pouvez quand même l’envoyer : l’Executor la traitera comme active.</p>
+                      <p>Sa confiance est tombée sous le seuil : l’Executor ne s’y rendra pas tant qu’un Writer ne l’aura pas confirmée de nouveau.</p>
                     </div>
                   )}
                   {ctx && (
@@ -146,14 +145,9 @@ export default function TargetList(props: Props) {
 
                   {t.kind === 'beacon' && t.info && <p className="note">Message de la balise : « {t.info} »</p>}
 
-                  <div className="decide">
-                    <span>L’IA propose, <strong>vous décidez</strong>.</span>
-                    {canAct && t.status !== 'LOST' && (
-                      <button className="btn-secondary" onClick={() => onPrioritize(t.target_id)}>
-                        Passer en tête de la mission
-                      </button>
-                    )}
-                  </div>
+                  <p className="decide">
+                    L’IA aide à comprendre la situation ; <strong>les robots décident seuls</strong> de leurs actions.
+                  </p>
 
                   <details className="why-detail">
                     <summary>Détail du calcul (score = somme des lignes)</summary>

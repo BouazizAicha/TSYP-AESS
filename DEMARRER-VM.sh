@@ -143,11 +143,6 @@ fi
 if [ "$SIM" = true ] && timeout 8 ros2 topic list 2>/dev/null | grep -qE '^/writer[0-9]+/scan$'; then
   echo "    Simulation de l'équipe détectée (living_map_ws) : pas de faux robots, carte construite avec leurs LiDAR."
   SIM=false
-  if ! timeout 8 ros2 topic list 2>/dev/null | grep -q '^/ona/mission_proposal$'; then
-    echo "    ATTENTION : l'Executor partira sans validation du poste de commandement. Une seule fois :"
-    echo "      python3 integration/patch_living_map_ws.py ~/livmap/living_map_ws"
-    echo "      cd ~/livmap/living_map_ws && colcon build --packages-select living_map   (puis relancer sim.launch.py)"
-  fi
 fi
 # Foxglove se connecte à la VM : on ajoute ses adresses au certificat local (même autorité, déjà approuvée par Windows)
 VM_IPS=$(hostname -I 2>/dev/null)

@@ -92,10 +92,7 @@ def setup(context):
     actions.append(Node(package='living_map', executable='world_effects', output='screen',
                         parameters=[sim, {'fire_pos': [float(v) for v in (fire[0] if fire else [0, 0])],
                                           'extinguish_delay': 10.0}]))
-    # cp_approval (poste de commandement) : l'ONA propose, le poste valide et publie /ona/mission
-    cp_approval = LaunchConfiguration('cp_approval').perform(context) == 'true'
     actions.append(Node(package='living_map', executable='ona_gateway', output='screen',
-                        remappings=[('/ona/mission', '/ona/mission_proposal')] if cp_approval else [],
                         parameters=[sim, {
                             'origin_lat': float(ona['origin_lat']), 'origin_lon': float(ona['origin_lon']),
                             'hmac_key': ona['hmac_key'], 'time_scale': float(ona['time_scale']),
@@ -107,8 +104,6 @@ def generate_launch_description():
     desc = get_package_share_directory('living_map_description')
     return LaunchDescription([
         DeclareLaunchArgument('gui', default_value='true'),
-        DeclareLaunchArgument('cp_approval', default_value='true',
-                              description='the Command Post validates the mission before the Executor leaves'),
         DeclareLaunchArgument('rviz', default_value='true'),
         DeclareLaunchArgument('detector', default_value='sim', description='sim | yolo'),
         DeclareLaunchArgument('use_mesh', default_value='true'),

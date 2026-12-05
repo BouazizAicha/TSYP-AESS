@@ -18,7 +18,8 @@ Pont ROS 2 (Humble) <-> MQTT pour le Command Post.
     /ona/parsed_targets (JSON agrege de ona_gateway) -> targets/<type>-<writer>-<seq> + ona/trails + ona/site
     /<robot>/odom (writer1, writer2, executor...)    -> robots/<robot>   (seulement au contact d'un relais)
     /<robot>/scan (LiDAR)                            -> ona/map  : carte construite avec les scans rapatries
-    /ona/mission_proposal (briefing propose par l'ONA) -> garde ; le poste valide -> /ona/mission (latched)
+    /ona/mission (briefing remis par l'ONA a l'Executor)   -> ona/briefing + missions/<id> (lecture seule)
+  Les robots decident seuls : le poste de commandement recoit et affiche, il n'envoie aucun ordre aux robots.
     Robots suivis : variable ROBOTS (def. writer1,writer2,executor).
 
   Zero radio dans la zone (regle du challenge) : un Writer ne parle a l'ONA que pres d'un Strong Node
@@ -171,16 +172,17 @@ class RosMqttBridge(Node):
         self.origin = None
         self.last_site_pub = 0.0
         self.contact = lm.RadioContact(lm.parse_nodes(os.environ.get('STRONG_NODES')),
-                                       float(os.environ.get('UPLINK_RADIUS', '1.0')))
+                                       float(os.environ.get('UPLINK_RADIUS', '1.0')),
+                                       float(os.environ.get('ONA_RADIUS', '3.0')))
         self.live = os.environ.get('LIVE_TELEMETRY', '0') == '1'
         self.scan_buffer = lm.ScanBuffer()
         self.in_contact = {}      # nom -> bool (dernier etat connu, pour journaliser les passages)
-        self.proposal = None      # briefing propose par l'ONA (/ona/mission_proposal)
-        self.livmap_plan = None   # mission validee par le poste, envoyee a l'Executor
+        self.briefing = None      # {'id', 'ids', 'since', 'status'} : briefing remis par l'ONA a l'Executor
+        self.briefing_n = 0
         latched = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                              durability=DurabilityPolicy.TRANSIENT_LOCAL)
-        self.mission_pub = self.create_publisher(String, '/ona/mission', latched)
-        self.create_subscription(String, '/ona/mission_proposal', self.on_mission_proposal, latched)
+        # lecture seule : le briefing est calcule par l'ONA et lu par l'Executor ; on l'affiche au poste
+        self.create_subscription(String, '/ona/mission', self.on_briefing, latched)
         for name in self.robot_names:
             self.create_subscription(Odometry, f'/{name}/odom', lambda m, n=name: self.on_robot_odom(n, m),
                                      qos_profile_sensor_data)
@@ -294,40 +296,56 @@ class RosMqttBridge(Node):
             self.in_contact[name] = ok
         return ok
 
-    # ---------- mission : proposee par l'ONA, validee au poste, lue par l'Executor ----------
+    # ---------- mission : decidee par les robots (ONA -> Executor), affichee au poste ----------
     @guarded
-    def on_mission_proposal(self, msg):
+    def on_briefing(self, msg):
         try:
-            prop = json.loads(msg.data)
+            mission = json.loads(msg.data)
         except ValueError:
             return
-        if isinstance(prop, dict) and isinstance(prop.get('targets'), list):
-            first = self.proposal is None
-            self.proposal = prop
-            if first:
-                self.get_logger().info('briefing propose par l\'ONA recu : en attente de validation au poste de commandement')
+        ids = lm.briefing_order(mission)
+        if not ids:
+            return
+        now = time.time()
+        if self.briefing is None or self.briefing['ids'] != ids:
+            if self.briefing is None or self.briefing['status'] != 'pending':
+                self.briefing_n += 1
+            self.briefing = {'id': f'EXEC-{self.briefing_n}', 'ids': ids, 'since': now, 'status': 'pending'}
+            self.get_logger().info(f'briefing ONA -> Executor : {ids}')
+        self.publish_briefing(now)
 
-    def start_livmap_plan(self, payload, now):
-        """Plan valide par l'operateur -> /ona/mission (format living_map) : l'Executor part avec CE briefing."""
-        ids = [it.get('id') for it in payload.get('items', []) if isinstance(it, dict)]
-        exec_state = str(self.exec_status.get('state', 'wait_briefing')).lower()
-        if exec_state not in ('wait_briefing', 'unknown', ''):
-            self.emit_event({'key': f'plan-refused-{payload.get("planId")}', 'type': 'system', 'severity': 'warn',
-                             'now': now, 'pos': (0.0, 0.0),
-                             'note': "Plan refusé : l'Executor est déjà dans la zone sans radio, il n'est plus joignable"})
-            return True
-        mission = lm.plan_to_mission(self.proposal, ids, str(payload.get('planId')), str(payload.get('createdBy', 'cp')))
-        if mission is None:
-            return False
-        self.mission_pub.publish(String(data=json.dumps(mission)))
-        self.livmap_plan = {'id': f"M-{payload.get('planId')}", 'ids': ids, 'since': now}
-        upd = {'id': self.livmap_plan['id'], 'targetRobot': 'executor', 'status': 'active',
-               'objective': f"Briefing valide au poste : {' -> '.join(ids)}",
-               'target': {'beaconId': None, 'pos': None}, 'ts': lm.iso_utc(now)}
-        self.out.publish(f"missions/{upd['id']}", upd)
+    def publish_briefing(self, now):
+        b = self.briefing
+        if not b:
+            return
+        self.out.publish('ona/briefing', {'missionId': b['id'], 'targets': b['ids'], 'status': b['status'],
+                                          'ts': lm.iso_utc(b['since'])})
+        text = {'pending': "Briefing remis par l'ONA : l'Executor se prepare a l'entree",
+                'active': "Executor en mission dans la zone sans radio",
+                'done': "Executor revenu a l'entree : mission terminee"}[b['status']]
+        upd = {'id': b['id'], 'targetRobot': 'executor', 'status': b['status'],
+               'objective': f"{text} ({' -> '.join(b['ids'])})", 'target': {'beaconId': None, 'pos': None},
+               'ts': lm.iso_utc(now)}
+        self.out.publish(f"missions/{b['id']}", upd)
         self.last_mission_pub = now
-        self.get_logger().warn(f"BRIEFING VALIDE AU POSTE -> /ona/mission : {ids}")
-        return True
+
+    def update_briefing_status(self, now):
+        """Etat de la mission vu du poste : seulement ce que l'ONA sait (l'Executor n'a pas de radio en mission)."""
+        b = self.briefing
+        if not b:
+            return
+        st = str(self.exec_status.get('state', '')).lower()
+        here = self.in_contact.get('executor', False)
+        new = b['status']
+        if b['status'] == 'pending' and (not here or st in ('navigate', 'approach')):
+            new = 'active'
+        elif b['status'] == 'active' and here and st in ('finished', 'done'):
+            new = 'done'
+        if new != b['status']:
+            b['status'] = new
+            self.publish_briefing(now)
+        elif now - self.last_mission_pub >= BEACON_KEEPALIVE_S:
+            self.publish_briefing(now)
 
     @guarded
     def tick_map(self):
@@ -452,11 +470,6 @@ class RosMqttBridge(Node):
         return True
 
     def start_plan(self, payload, now):
-        if self.proposal is not None and self.start_livmap_plan(payload, now):
-            return
-        return self.start_plan_sim(payload, now)
-
-    def start_plan_sim(self, payload, now):
         """Plan du poste de commandement (ordre propose par l'IA, valide par l'operateur) :
         remplace la mission en cours, puis les etapes s'enchainent a chaque mission terminee."""
         items = [it for it in payload.get('items', []) if isinstance(it, dict) and isinstance(it.get('pos'), dict)]
@@ -521,6 +534,7 @@ class RosMqttBridge(Node):
         self.targets.clear()
         self.grid.reset()
         self.scan_buffer.clear()
+        self.briefing = None
         self.map_sent_version = -1
         self.trails = {}
         self.livmap_ts = {}
@@ -545,19 +559,6 @@ class RosMqttBridge(Node):
             self.reset_map()
         elif action == 'set-zone':
             self.set_zone(payload.get('polygon'))
-        elif action == 'cancel-mission' and self.livmap_plan is not None:
-            exec_state = str(self.exec_status.get('state', 'wait_briefing')).lower()
-            if exec_state in ('wait_briefing', 'unknown', ''):
-                self.mission_pub.publish(String(data=json.dumps({'targets': [], 'trails': {}})))
-                upd = {'id': self.livmap_plan['id'], 'targetRobot': 'executor', 'status': 'cancelled',
-                       'objective': 'Briefing retire avant l\'entree de l\'Executor',
-                       'target': {'beaconId': None, 'pos': None}, 'ts': lm.iso_utc(now)}
-                self.out.publish(f"missions/{upd['id']}", upd)
-                self.livmap_plan = None
-            else:
-                self.emit_event({'key': f'cancel-refused-{int(now)}', 'type': 'system', 'severity': 'warn', 'now': now,
-                                 'pos': (0.0, 0.0),
-                                 'note': "Annulation impossible : l'Executor est dans la zone sans radio, il n'est plus joignable"})
         elif action == 'cancel-mission':
             self.plan = []
             res = self.missions.cancel({}, now)
@@ -591,14 +592,7 @@ class RosMqttBridge(Node):
                 state = str(self.exec_status.get('state', state))
             topic, payload = core.make_telemetry(name, (x, y), yaw, None, state, t)
             self.out.publish(topic, payload)
-        if self.livmap_plan and self.in_contact.get('executor'):
-            st = str(self.exec_status.get('state', '')).lower()
-            if st in ('finished', 'done') and now - self.livmap_plan['since'] > 5:
-                upd = {'id': self.livmap_plan['id'], 'targetRobot': 'executor', 'status': 'done',
-                       'objective': f"Executor revenu a l'entree : {' -> '.join(self.livmap_plan['ids'])}",
-                       'target': {'beaconId': None, 'pos': None}, 'ts': lm.iso_utc(now)}
-                self.out.publish(f"missions/{upd['id']}", upd)
-                self.livmap_plan = None
+        self.update_briefing_status(now)
         # keepalive (ts d'origine conserve) : cibles, balises, mission
         for t, rec in list(self.targets.items()):
             if now - rec[2] > TARGET_TTL_S:

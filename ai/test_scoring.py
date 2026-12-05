@@ -43,6 +43,13 @@ class DecisionEngineTest(unittest.TestCase):
         self.assertEqual(ids[0], "F-1")
         self.assertLess(ids.index("T-near"), ids.index("T-far"))
 
+    def test_forgets_targets_no_longer_published(self):
+        self.e.ingest(msg("OLD", "victim", self.now), self.now)
+        self.e.ingest(msg("NEW", "victim", self.now), self.now)
+        self.e.ingest(msg("NEW", "victim", self.now + 400), self.now + 400)
+        ids = [t["target_id"] for t in self.e.evaluate(self.now + 400)["targets"]]
+        self.assertEqual(ids, ["NEW"])
+
     def test_ona_staleness_is_the_reference(self):
         m = msg("V-ona", "victim", self.now - 30, conf=0.92)
         m["ona"] = {"pod": 0.40, "sigma": 0.6, "status": "RESCOUT", "ageS": 300.0, "timeScale": 10.0}

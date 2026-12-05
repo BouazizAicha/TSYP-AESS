@@ -56,6 +56,7 @@ class Report:
 @dataclass
 class Track:
     report: Report
+    seen: float = 0.0          # dernière réception (horloge du poste)
     outlier: Report | None = None
     flags: list[tuple[float, str]] = field(default_factory=list)  # (expire_at, texte)
 
@@ -83,8 +84,10 @@ class DecisionEngine:
             return
         ttl = self.ai["flag_ttl_s"]
         track = self.tracks.get(r.target_id)
+        if track is not None:
+            track.seen = now
         if track is None:
-            self.tracks[r.target_id] = track = Track(report=r)
+            self.tracks[r.target_id] = track = Track(report=r, seen=now)
             if r.timestamp > now + 5:
                 track.flags.append((now + ttl, "Horodatage dans le futur : horloges à vérifier"))
             return
@@ -121,6 +124,10 @@ class DecisionEngine:
 
     def evaluate(self, now: float) -> dict:
         radius = self.ai["danger_radius_m"]
+        # Une cible que l'ONA ne republie plus (carte réinitialisée, ancienne simulation) est oubliée
+        forget = self.ai.get("forget_after_s", 300)
+        for tid in [k for k, tr in self.tracks.items() if tr.seen and now - tr.seen > forget]:
+            del self.tracks[tid]
         rows = []
         for tid, tr in self.tracks.items():
             tr.flags = [(exp, txt) for exp, txt in tr.flags if exp > now]
@@ -233,7 +240,7 @@ class DecisionEngine:
                 "rationale": (f"Victimes et feux actifs (seuil {self.ai['mission_min_score']}, "
                               f"{self.ai['mission_max_targets']} au plus) : d'abord un feu qui menace une victime, "
                               "puis par score. Cibles perdues ou à re-explorer exclues. "
-                              "L'opérateur valide ou modifie avant l'envoi."),
+                              "Avis de l'IA pour l'opérateur : les robots décident seuls."),
             },
             "global_factors": [
                 {"factor": "type", "label": "Type d'événement", "range": "+20 à +50"},

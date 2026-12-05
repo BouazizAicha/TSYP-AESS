@@ -102,8 +102,10 @@ def test_radio_contact_rules():
     assert c.in_contact('writer1', 0.3, 0.2)            # à l'entrée (ONA)
     assert c.in_contact('writer1', 4.9, 2.2)            # près du relais (4.75, 2.5)
     assert not c.in_contact('writer1', 2.5, 2.3)        # entre deux relais : pas de radio
+    assert c.in_contact('writer1', 0.0, 2.3)            # garé près de l'entrée : à portée de l'ONA
     assert c.in_contact('executor', 0.25, 0.0)          # l'Executor ne parle qu'à l'entrée
     assert not c.in_contact('executor', 4.9, 2.2)       # ... même près d'un relais
+    assert not c.in_contact('executor', 6.8, 0.75)      # en mission : injoignable
     assert lm.parse_nodes('1,2;3,4') == [(1.0, 2.0), (3.0, 4.0)]
 
 
@@ -129,9 +131,9 @@ def test_staleness_from_ona_and_mission_plan():
     p = dict(targets)['targets/victim-writer2-14']
     assert p['staleness'] == {'pod': 0.41, 'sigma': 0.55, 'status': 'RESCOUT', 'ageS': 100.0, 'timeScale': 10.0}
     assert p['uncertainty']['sigmaX'] == 0.55
-    # le poste valide : feu puis victime (RESCOUT gardé par l'opérateur -> forcé ACTIVE)
-    m = lm.plan_to_mission(raw, ['fire-writer1-7', 'victim-writer2-14', 'inconnu-1'], 'P-1', 'operateur')
-    assert m['cp_order'] == [['writer1', 7], ['writer2', 14]]
-    assert [t['status'] for t in m['targets']] == ['ACTIVE', 'ACTIVE']
-    assert m['trails'] == raw['trails'] and m['approved_by'] == 'operateur'
-    assert lm.plan_to_mission(raw, ['inconnu-1'], 'P-2', 'x') is None
+    # le briefing de l'ONA, dans l'ordre où l'Executor le traitera (feu d'abord) ; RESCOUT ignoré
+    raw['targets'][0]['status'] = 'ACTIVE'
+    assert lm.briefing_order(raw) == ['fire-writer1-7', 'victim-writer2-14']
+    raw['targets'][0]['status'] = 'RESCOUT'
+    assert lm.briefing_order(raw) == ['fire-writer1-7']
+    assert lm.briefing_order({'targets': []}) == [] and lm.briefing_order(None) == []

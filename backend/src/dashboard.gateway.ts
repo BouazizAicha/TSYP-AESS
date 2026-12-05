@@ -14,19 +14,14 @@ import { AuthService, Roles, SessionUser, WsRoleGuard } from './auth';
 import { settings, shared } from './config';
 import { JournalService } from './journal.service';
 import { MqttService } from './mqtt.service';
-import { AckSchema, MissionRequestSchema } from './schemas';
+import { AckSchema } from './schemas';
 import { SigningService } from './signing';
 import { RecorderService } from './recorder.service';
-import { Plan, PlanItem, StateService } from './state.service';
+import { StateService } from './state.service';
 
 /** Commandes vers l'ONA, format de la phase 1 (docs/ona-contract.md) : MQTT cmd/<action>. */
 const CMD_PREFIX = 'cmd/';
 
-function planId(): string {
-  const d = new Date();
-  const p = (n: number) => String(n).padStart(2, '0');
-  return `P-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
-}
 
 @WebSocketGateway({
   cors: { origin: settings.corsOrigins.length ? settings.corsOrigins : false },
@@ -101,58 +96,8 @@ export class DashboardGateway implements OnGatewayInit, OnGatewayConnection {
     }
   }
 
-  @UseGuards(WsRoleGuard)
-  @Roles('operator')
-  @SubscribeMessage('mission:send')
-  async sendMission(@ConnectedSocket() client: Socket, @MessageBody() body: unknown) {
-    const parsed = MissionRequestSchema.safeParse(body);
-    if (!parsed.success) throw new WsException('Mission invalide');
-    const items = parsed.data.target_ids.map((id) => this.state.planItem(id));
-    const unknown = parsed.data.target_ids.filter((_, i) => !items[i]);
-    if (unknown.length) throw new WsException(`Cibles inconnues : ${unknown.join(', ')}`);
-
-    const user = client.data.user as SessionUser;
-    const proposal = this.state.aiProposal();
-    const plan: Plan = {
-      plan_id: planId(),
-      created_at: Date.now() / 1000,
-      created_by: user.username,
-      target_ids: parsed.data.target_ids,
-      items: items as PlanItem[],
-      follows_ai_proposal: JSON.stringify(proposal) === JSON.stringify(parsed.data.target_ids),
-      note: parsed.data.note,
-      status: 'sent',
-    };
-    await this.sendCommand('assign-plan', {
-      planId: plan.plan_id,
-      createdBy: plan.created_by,
-      items: plan.items.map((it) => ({ id: it.id, beaconId: it.beaconId, pos: it.pos })),
-      objective: `Plan ${plan.plan_id} : ${plan.target_ids.join(' -> ')}`,
-    }, plan.plan_id);
-    this.state.addPlan(plan);
-    this.journal.record({
-      kind: 'user', level: 'info', actor: user.username, action: 'mission_sent',
-      text: `Plan ${plan.plan_id} envoyé à l'Executor : ${plan.target_ids.join(' → ')}${
-        plan.follows_ai_proposal ? " (proposition de l'IA)" : " (ordre modifié par l'opérateur)"
-      }`,
-      data: { plan },
-    });
-    return { ok: true, plan };
-  }
-
-  @UseGuards(WsRoleGuard)
-  @Roles('operator')
-  @SubscribeMessage('mission:cancel')
-  async cancelMission(@ConnectedSocket() client: Socket) {
-    const user = client.data.user as SessionUser;
-    const plan = this.state.cancelLatestPlan();
-    await this.sendCommand('cancel-mission', { planId: plan?.plan_id ?? null }, `C-${Date.now()}`);
-    this.journal.record({
-      kind: 'user', level: 'caution', actor: user.username, action: 'mission_cancelled',
-      text: `Mission de l'Executor annulée par ${user.username}${plan ? ` (plan ${plan.plan_id})` : ''}`,
-    });
-    return { ok: true };
-  }
+  // Pas d'envoi de mission ni d'annulation : les robots décident seuls (l'ONA remet le briefing à l'Executor).
+  // Le poste de commandement reçoit et affiche ; il n'envoie aucun ordre aux robots.
 
   @UseGuards(WsRoleGuard)
   @Roles('operator')

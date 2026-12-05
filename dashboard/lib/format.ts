@@ -61,7 +61,13 @@ export function robotState(state: string | undefined): { text: string; level: Le
   if (s === 'node-down') return { text: 'nœud planté', level: 'critical' };
   if (s.startsWith('fault')) return { text: `panne ${s.slice(6, -1) || 'capteur'}`, level: 'serious' };
   if (s === 'degraded') return { text: 'dégradé', level: 'caution' };
-  const fr: Record<string, string> = { exploring: 'exploration', idle: 'en attente', moving: 'en route', inspecting: 'inspection', returning: 'retour' };
+  const fr: Record<string, string> = {
+    exploring: 'exploration', idle: 'en attente', moving: 'en route', inspecting: 'inspection', returning: 'retour',
+    // Executor de living_map_ws
+    wait_briefing: 'attend votre feu vert', navigate: 'en mission', approach: 'intervention', done: 'mission faite',
+    finished: 'revenu à l’entrée',
+  };
+  if (s.startsWith('waypoint')) return { text: `exploration (${s.slice(9)})`, level: null };
   return { text: fr[s] ?? s, level: null };
 }
 

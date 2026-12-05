@@ -33,13 +33,14 @@ fichier `diagnostic.txt` à envoyer.
 
 ### Avec la simulation de l'équipe (living_map_ws : Gazebo, 2 Writers, 1 Executor)
 
-La simulation est dans ce dépôt (`living_map_ws/`, déjà reliée au poste de commandement).
+La simulation de l'équipe est dans ce dépôt (`living_map_ws/`, code d'origine).
 1. Windows : double-clic sur **`DEMARRER-AVEC-VM.bat`**.
 2. VM : `cd ~/TSYP-AESS && bash DEMARRER-VM.sh <IP du PC> --gazebo`
    (la première fois, installe Gazebo et compile la simulation : 5 à 15 min ; `--gazebo-gui` pour voir la fenêtre 3D).
 
 La carte se construit avec les LiDAR des robots, **par morceaux, à chaque passage près d'un relais** (zéro radio dans
-la zone). L'ONA propose le briefing ; l'opérateur le valide dans l'onglet Mission ; l'Executor part avec.
+la zone). Les robots décident seuls : l'ONA remet le briefing à l'Executor, le poste le reçoit et suit la mission
+(onglet Mission, lecture seule).
 Correspondance avec le cahier des charges : [`docs/CONFORMITE.md`](docs/CONFORMITE.md).
 
 ### Avec une VM Ubuntu + ROS 2 Humble

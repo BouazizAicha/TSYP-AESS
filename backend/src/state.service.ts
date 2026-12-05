@@ -16,6 +16,8 @@ import {
   HeartbeatSchema,
   MissionSchema,
   MissionUpdate,
+  OnaBriefing,
+  OnaBriefingSchema,
   OnaMap,
   OnaMapSchema,
   OnaSiteSchema,
@@ -103,6 +105,7 @@ export class StateService implements OnModuleInit, OnModuleDestroy {
   private lidarMap: OnaMap | null = null;
   private trails: Record<string, [number, number][]> = {};
   private onaOrigin: [number, number] | null = null;
+  private briefing: (OnaBriefing & { received_at: number }) | null = null;
   readonly map$ = new Subject<OnaMap | null>();
   readonly site$ = new Subject<{ lat: number; lon: number }>();
   private lastHeartbeat?: number;
@@ -203,6 +206,7 @@ export class StateService implements OnModuleInit, OnModuleDestroy {
     this.ai = undefined;
     this.lidarMap = null;
     this.trails = {};
+    this.briefing = null;
     this.map$.next(null);
     this.dirty = true;
     this.saveState();
@@ -322,6 +326,17 @@ export class StateService implements OnModuleInit, OnModuleDestroy {
       if (m) {
         this.lidarMap = m;
         this.map$.next(m);
+      }
+    } else if (topic === 'ona/briefing') {
+      const d = this.parse(topic, OnaBriefingSchema, raw);
+      if (d) {
+        if (!this.briefing || this.briefing.missionId !== d.missionId || this.briefing.targets.join() !== d.targets.join()) {
+          this.journal.record({
+            kind: 'system', level: 'info', actor: 'ONA', action: 'briefing',
+            text: `Briefing remis à l'Executor par l'ONA : ${d.targets.join(' → ')}`, data: { briefing: d },
+          });
+        }
+        this.briefing = { ...d, received_at: t };
       }
     } else if (topic === 'ona/trails') {
       const d = this.parse(topic, OnaTrailsSchema, raw);
@@ -545,6 +560,9 @@ export class StateService implements OnModuleInit, OnModuleDestroy {
         ]),
       ),
       has_map: !!this.lidarMap,
+      briefing: this.briefing
+        ? { mission_id: this.briefing.missionId, targets: this.briefing.targets, status: this.briefing.status, since: isoToEpoch(this.briefing.ts) }
+        : null,
     };
   }
 
