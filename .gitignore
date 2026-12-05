@@ -34,3 +34,9 @@ ona-bundle/
 
 # Paquet de cles pour la VM (contient des secrets)
 cles-vm.zip
+
+# Simulation de l'équipe : fichiers de compilation colcon
+living_map_ws/build/
+living_map_ws/install/
+living_map_ws/log/
+logs/gazebo.txt

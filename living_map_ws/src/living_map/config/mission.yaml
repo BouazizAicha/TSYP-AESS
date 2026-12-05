@@ -1,0 +1,44 @@
+# Single place to configure the scenario. Metres, ONA frame (= Gazebo world).
+# Arena 10 m x 6 m (worlds/usar_maze.world), robot writer_v1 = 33 cm.
+ona:
+  origin_lat: 36.8992      # GPS of the ONA gateway (entrance) - change to the real site
+  origin_lon: 10.1897
+  hmac_key: tsyp14-living-map
+  time_scale: 10.0         # staleness decay speed-up for the demo (1.0 = real time)
+  strong_nodes: [0.0, 0.0,  4.75, 2.5,  5.5, -2.5,  8.25, 0.0]   # ESP32+LoRa at doorways
+
+rta:
+  d_max: 1.5               # paper: 10 m on a real site; 1.5 m for the 10 m demo arena
+  t_max: 30.0
+
+nav:
+  writer_speed: 0.35
+  executor_speed: 0.3
+  stop_dist: 0.45          # LiDAR is 24 cm behind the flipper tips
+  side_dist: 0.25
+  executor_side_dist: 0.3  # executor is wider
+
+# Events placed in the world: [x, y, code]  (1 human, 2 fire, 3 hazard)
+events: [6.8, 0.75, 2,   7.3, -1.9, 1,   3.0, -2.35, 3]   # fire north, injured human south, water
+
+robots:
+  - name: writer1          # north wing -> finds the FIRE
+    role: writer
+    color: Blue
+    spawn: [0.25, 0.75, 0.0]
+    park: [0.0, 2.3]       # parks in the NW corner after the mission (entrance stays free)
+    d_max: 1.5
+    waypoints: [1.25, 1.25,  2.5, 2.3,  4.5, 2.27,  5.5, 1.75,  6.3, 1.5,  7.6, 1.5,  8.5, 1.0,  8.3, 0.6]
+  - name: writer2          # south wing -> water hazard + INJURED HUMAN
+    role: writer
+    color: Green
+    spawn: [0.25, -0.75, 0.0]
+    park: [0.0, -2.3]      # SW corner
+    d_max: 1.2             # different spacing from writer1 -> trails are not mirrored
+    # (6.3,-1.15) -> (7.0,-1.25): the robot drives TOWARDS the injured person (~35 deg to its right, 1.1 m)
+    waypoints: [1.0, -0.6,  2.2, -2.2,  3.6, -1.2,  4.8, -2.27,  6.0, -2.3,  6.3, -1.15,  7.0, -1.25,  7.9, -0.9,  8.7, -2.2,  8.3, -0.6]
+  - name: executor
+    role: executor
+    color: Orange
+    scale: 1.3             # bigger than the writers + executor kit (payload bay, AFO launcher, beacon mast)
+    spawn: [0.25, 0.0, 0.0]

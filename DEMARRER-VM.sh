@@ -5,6 +5,8 @@
 #   bash DEMARRER-VM.sh                 trouve le PC Windows tout seul, robots simulés
 #   bash DEMARRER-VM.sh 192.168.56.1    avec l'adresse du PC Windows
 #   bash DEMARRER-VM.sh --reels         sans simulateurs : vrais robots / vraies données de la Team 1
+#   bash DEMARRER-VM.sh <IP> --gazebo   lance aussi la simulation de l'équipe (living_map_ws, Gazebo sans fenêtre + RViz)
+#   bash DEMARRER-VM.sh <IP> --gazebo-gui   idem, avec la fenêtre 3D de Gazebo (plus lourd)
 set -e
 cd "$(dirname "$0")"
 
@@ -115,6 +117,27 @@ PY
 echo "4/4 Démarrage de ROS 2 (Ctrl+C pour arrêter)..."
 set +e; source /opt/ros/humble/setup.bash
 SIM=true; for a in "$@"; do [ "$a" = "--reels" ] && SIM=false; done
+GAZEBO=""; for a in "$@"; do [ "$a" = "--gazebo" ] && GAZEBO=false; [ "$a" = "--gazebo-gui" ] && GAZEBO=true; done
+if [ -n "$GAZEBO" ]; then
+  # Simulation de l'équipe (living_map_ws, dans ce dépôt) : compilée au premier lancement
+  if [ ! -f living_map_ws/install/setup.bash ]; then
+    echo "    Première fois : installation et compilation de la simulation de l'équipe..."
+    bash integration/installer_simulation.sh || { echo "Installation impossible (voir ci-dessus)."; exit 1; }
+  fi
+  source living_map_ws/install/setup.bash
+  mkdir -p logs
+  echo "    Lancement de Gazebo (journal : logs/gazebo.txt)..."
+  ros2 launch living_map sim.launch.py gui:=$GAZEBO > logs/gazebo.txt 2>&1 &
+  GZ_PID=$!
+  trap 'kill $GZ_PID 2>/dev/null; pkill -f gzserver 2>/dev/null; pkill -f gzclient 2>/dev/null' EXIT INT TERM
+  echo -n "    Attente des robots"
+  for i in $(seq 1 60); do
+    timeout 3 ros2 topic list 2>/dev/null | grep -q '^/writer1/scan$' && break
+    echo -n "."; sleep 2
+  done
+  echo
+  SIM=false
+fi
 # La simulation de l'équipe (living_map_ws : Gazebo, writer1/writer2/executor) tourne déjà ?
 # Alors on n'ajoute pas nos faux robots : le pont lit ses cibles, ses robots et ses LiDAR.
 if [ "$SIM" = true ] && timeout 8 ros2 topic list 2>/dev/null | grep -qE '^/writer[0-9]+/scan$'; then
@@ -130,4 +153,8 @@ fi
 VM_IPS=$(hostname -I 2>/dev/null)
 python3 scripts/setup.py --add-hosts $(for ip in $VM_IPS; do printf -- '--host %s ' "$ip"; done) >/dev/null || true
 echo "    Foxglove (sur Windows) : Open connection > Foxglove WebSocket > wss://${VM_IPS%% *}:8765"
-exec ros2 launch ros2/launch/ona_stack.launch.py sim:=$SIM sim_ona:=$SIM
+if [ -n "$GAZEBO" ]; then
+  ros2 launch ros2/launch/ona_stack.launch.py sim:=$SIM sim_ona:=$SIM
+else
+  exec ros2 launch ros2/launch/ona_stack.launch.py sim:=$SIM sim_ona:=$SIM
+fi

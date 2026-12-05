@@ -17,6 +17,13 @@ import sys
 from pathlib import Path
 
 ws = Path(sys.argv[1] if len(sys.argv) > 1 else '~/livmap/living_map_ws').expanduser()
+if not (ws / 'src/living_map/launch/sim.launch.py').exists():
+    # Workspace ailleurs (ou dossier parent donné) : on le cherche dans le dossier personnel
+    found = sorted(Path.home().glob('**/src/living_map/launch/sim.launch.py'), key=lambda p: len(p.parts))
+    found = [f for f in found if '/install/' not in str(f) and '/build/' not in str(f)]
+    if found:
+        ws = found[0].parents[3]
+        print(f'Workspace trouvé automatiquement : {ws}')
 launch = ws / 'src/living_map/launch/sim.launch.py'
 executor = ws / 'src/living_map/living_map/executor.py'
 ok = True

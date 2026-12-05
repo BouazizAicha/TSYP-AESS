@@ -1,0 +1,322 @@
+<?xml version="1.0"?>
+<!--
+  writer_v1 : tracked rover. Writers = writer_v1 as is. Executor = same platform scaled up
+  (`scale`, default 1.3) + executor kit (role:=executor): payload bay with medical cross,
+  AFO fire-ball launcher, raised LiDAR and a mast with a red beacon light.
+  Args:
+    role      writer | executor
+    scale     size factor of the whole robot (1.0 writers, 1.3 executor)
+    ns        robot namespace (writer1, writer2, executor)
+    color     Gazebo material (Blue, Green, Orange, ...)
+    use_mesh  true -> chassis visual = SolidWorks export (meshes/writer_v1.stl)
+    mesh_scale scale of the STL (1 = metres, current export; 0.001 if exported in mm)
+  Dimensions below = real writer_v1 (tracked rover, measured on the STL):
+    length 0.33 m with front flippers, main body 0.20 m, width 0.276 m, height 0.108 m.
+  STL is Y-up (SolidWorks) -> rotated roll +90 deg to be Z-up, X forward (flippers in front).
+    camera    true -> RGB camera (needed later for YOLO)
+  Collision stays a simple box: stable physics whatever the mesh.
+-->
+<robot name="writer_v1" xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <xacro:arg name="ns" default="writer1"/>
+  <xacro:arg name="color" default="Blue"/>
+  <xacro:arg name="use_mesh" default="true"/>
+  <xacro:arg name="mesh_scale" default="1.0"/>
+  <xacro:arg name="camera" default="true"/>
+  <xacro:arg name="role" default="writer"/>
+  <xacro:arg name="scale" default="1.0"/>
+  <!-- executor mesh = robot_chenilles_bras (SolidWorks, mm, Y-up, 0.98 m long) scaled down -->
+  <xacro:arg name="exec_mesh_scale" default="0.0005"/>
+
+  <xacro:property name="ns" value="$(arg ns)"/>
+  <xacro:property name="rgba_map" value="${dict(Blue='0.2 0.4 1 1', Green='0.2 0.85 0.3 1', Orange='1 0.55 0.1 1', Red='0.9 0.1 0.1 1', Grey='0.6 0.6 0.6 1')}"/>
+  <xacro:property name="rgba" value="${rgba_map.get('$(arg color)', '0.7 0.7 0.7 1')}"/>
+  <xacro:property name="s" value="$(arg scale)"/>
+  <xacro:property name="is_exec" value="${'$(arg role)' == 'executor'}"/>
+  <xacro:property name="mesh_on" value="${'$(arg use_mesh)' == 'true'}"/>
+  <xacro:property name="ek" value="$(arg exec_mesh_scale)"/>
+  <!-- collision body = main hull between the tracks (writer flippers not included);
+       executor: the whole track length of robot_chenilles_bras -->
+  <xacro:property name="base_x" value="${(1000*ek - 60*ek) if is_exec else 0.20*s}"/>
+  <xacro:property name="base_y" value="${0.22*s}"/>
+  <xacro:property name="base_z" value="${0.08*s}"/>
+  <xacro:property name="base_zoff" value="${-0.01*s}"/>   <!-- bottom of hull rel. to base_link -->
+  <!-- tracks simulated as 2 drive wheels (track sprocket radius / track gauge) -->
+  <xacro:property name="wheel_r" value="${0.03*s}"/>
+  <xacro:property name="wheel_w" value="${0.03*s}"/>
+  <xacro:property name="wheel_sep" value="${0.195*s}"/>
+  <xacro:property name="caster_r" value="${0.015*s}"/>
+  <xacro:property name="top_z" value="${0.079*s}"/>       <!-- top of the chassis rel. to base_link -->
+  <!-- LiDAR: on the chassis (writer) or on top of the payload bay (executor) -->
+  <xacro:property name="lidar_x" value="${-0.03*s}"/>
+  <xacro:property name="lidar_z" value="${top_z + (0.095 if is_exec else 0.02)}"/>
+  <xacro:property name="lidar_min" value="${0.15*s}"/>
+  <!-- LiDAR bumper: covers 0.11 .. 0.30 m above the ground for every robot, radius < own range_min -->
+  <xacro:property name="bump_r" value="${0.14*s}"/>
+  <xacro:property name="bump_zc" value="${0.205 - wheel_r}"/>
+
+  <xacro:macro name="box_inertia" params="m x y z">
+    <inertial><mass value="${m}"/>
+      <inertia ixx="${m*(y*y+z*z)/12}" ixy="0" ixz="0" iyy="${m*(x*x+z*z)/12}" iyz="0" izz="${m*(x*x+y*y)/12}"/>
+    </inertial>
+  </xacro:macro>
+  <xacro:macro name="cyl_inertia" params="m r h">
+    <inertial><mass value="${m}"/>
+      <inertia ixx="${m*(3*r*r+h*h)/12}" ixy="0" ixz="0" iyy="${m*(3*r*r+h*h)/12}" iyz="0" izz="${m*r*r/2}"/>
+    </inertial>
+  </xacro:macro>
+  <xacro:macro name="sphere_inertia" params="m r">
+    <inertial><mass value="${m}"/>
+      <inertia ixx="${2*m*r*r/5}" ixy="0" ixz="0" iyy="${2*m*r*r/5}" iyz="0" izz="${2*m*r*r/5}"/>
+    </inertial>
+  </xacro:macro>
+
+  <!-- ================= Links ================= -->
+  <link name="base_footprint"/>
+
+  <link name="base_link">
+    <visual>
+      <xacro:if value="${mesh_on and is_exec}">
+        <!-- STL frame: X = length 0..977 mm (front = +X), Y = up from the ground, Z = width 0..526 mm -->
+        <origin xyz="${-488*ek} ${263*ek} ${-wheel_r}" rpy="${pi/2} 0 0"/>
+        <geometry>
+          <mesh filename="file://$(find living_map_description)/meshes/executor.stl" scale="${ek} ${ek} ${ek}"/>
+        </geometry>
+        <material name="${ns}_color"><color rgba="${rgba}"/></material>
+      </xacro:if>
+      <xacro:if value="${mesh_on and not is_exec}">
+        <origin xyz="0 0 0" rpy="${pi/2} 0 0"/>
+        <geometry>
+          <mesh filename="file://$(find living_map_description)/meshes/writer_v1.stl"
+                scale="${$(arg mesh_scale)*s} ${$(arg mesh_scale)*s} ${$(arg mesh_scale)*s}"/>
+        </geometry>
+        <material name="${ns}_color"><color rgba="${rgba}"/></material>
+      </xacro:if>
+      <xacro:unless value="$(arg use_mesh)">
+        <origin xyz="0 0 ${base_zoff + base_z/2}"/>
+        <geometry><box size="${base_x} ${base_y} ${base_z}"/></geometry>
+        <material name="${ns}_color"><color rgba="${rgba}"/></material>
+      </xacro:unless>
+    </visual>
+    <collision>
+      <origin xyz="0 0 ${base_zoff + base_z/2}"/>
+      <geometry><box size="${base_x} ${base_y} ${base_z}"/></geometry>
+    </collision>
+    <!-- "LiDAR bumper": invisible collision column (0.11-0.30 m above ground) so that the OTHER
+         robots' LiDARs see this robot whatever their scan height. Centred on the own LiDAR with a
+         radius smaller than its range_min: the robot's own scans can never hit it. -->
+    <xacro:unless value="${is_exec}">
+      <collision name="lidar_bumper">
+        <origin xyz="${lidar_x} 0 ${bump_zc}"/>
+        <geometry><cylinder radius="${bump_r}" length="0.19"/></geometry>
+      </collision>
+    </xacro:unless>
+    <!-- Executor: no bumper column (the payloads ride on its deck). Its hull collision is raised
+         to 0.15 m above the ground instead, so the Writers' LiDAR plane (0.13 m) sees it. -->
+    <xacro:if value="${is_exec}">
+      <collision name="deck">
+        <origin xyz="0 0 ${base_zoff + base_z + 0.01}"/>
+        <geometry><box size="${base_x} ${base_y} 0.02"/></geometry>
+      </collision>
+    </xacro:if>
+    <xacro:box_inertia m="${1.5*s*s*s}" x="${base_x}" y="${base_y}" z="${base_z}"/>
+  </link>
+  <joint name="base_joint" type="fixed">
+    <parent link="base_footprint"/><child link="base_link"/>
+    <origin xyz="0 0 ${wheel_r}"/>
+  </joint>
+
+  <xacro:macro name="wheel" params="side y">
+    <link name="${side}_wheel">
+      <xacro:unless value="$(arg use_mesh)">
+        <visual><origin rpy="${pi/2} 0 0"/><geometry><cylinder radius="${wheel_r}" length="${wheel_w}"/></geometry></visual>
+      </xacro:unless>
+      <collision><origin rpy="${pi/2} 0 0"/><geometry><cylinder radius="${wheel_r}" length="${wheel_w}"/></geometry></collision>
+      <xacro:cyl_inertia m="0.2" r="${wheel_r}" h="${wheel_w}"/>
+    </link>
+    <joint name="${side}_wheel_joint" type="continuous">
+      <parent link="base_link"/><child link="${side}_wheel"/>
+      <origin xyz="0 ${y} 0"/><axis xyz="0 1 0"/>
+    </joint>
+    <gazebo reference="${side}_wheel">
+      <mu1>1.0</mu1><mu2>1.0</mu2><material>Gazebo/DarkGrey</material>
+    </gazebo>
+  </xacro:macro>
+  <xacro:wheel side="left" y="${wheel_sep/2}"/>
+  <xacro:wheel side="right" y="${-wheel_sep/2}"/>
+
+  <xacro:macro name="caster" params="name x">
+    <link name="${name}">
+      <xacro:unless value="$(arg use_mesh)">
+        <visual><geometry><sphere radius="${caster_r}"/></geometry></visual>
+      </xacro:unless>
+      <collision><geometry><sphere radius="${caster_r}"/></geometry></collision>
+      <xacro:sphere_inertia m="0.1" r="${caster_r}"/>
+    </link>
+    <joint name="${name}_joint" type="fixed">
+      <parent link="base_link"/><child link="${name}"/>
+      <origin xyz="${x} 0 ${caster_r - wheel_r}"/>
+    </joint>
+    <gazebo reference="${name}"><mu1>0.0</mu1><mu2>0.0</mu2></gazebo>
+  </xacro:macro>
+  <xacro:caster name="front_caster" x="${0.08*s}"/>
+  <xacro:caster name="rear_caster" x="${-0.08*s}"/>
+
+  <!-- LiDAR -->
+  <link name="lidar_link">
+    <visual><geometry><cylinder radius="0.035" length="0.04"/></geometry></visual>
+    <collision><geometry><cylinder radius="0.035" length="0.04"/></geometry></collision>
+    <xacro:cyl_inertia m="0.1" r="0.035" h="0.04"/>
+  </link>
+  <joint name="lidar_joint" type="fixed">
+    <parent link="base_link"/><child link="lidar_link"/>
+    <origin xyz="${lidar_x} 0 ${lidar_z}"/>
+  </joint>
+
+  <!-- Camera (YOLO input later) -->
+  <link name="camera_link">
+    <visual><geometry><box size="0.03 0.08 0.03"/></geometry></visual>
+    <xacro:box_inertia m="0.05" x="0.03" y="0.08" z="0.03"/>
+  </link>
+  <joint name="camera_joint" type="fixed">
+    <parent link="base_link"/><child link="camera_link"/>
+    <origin xyz="${0.07*s} 0 ${top_z + 0.02}"/>
+  </joint>
+
+  <!-- RFID reader antenna (sweeps the floor) -->
+  <link name="rfid_antenna"/>
+  <joint name="rfid_joint" type="fixed">
+    <parent link="base_link"/><child link="rfid_antenna"/>
+    <origin xyz="0 0 -0.02"/>
+  </joint>
+
+  <!-- ================= Executor kit (visual only, no effect on physics) ================= -->
+  <!-- (only with the box model: the executor mesh has its own arm and look) -->
+  <xacro:if value="${is_exec and not mesh_on}">
+    <!-- payload bay (medical kits) under the raised LiDAR -->
+    <link name="payload_bay">
+      <visual><geometry><box size="${0.15*s} ${0.17*s} 0.06"/></geometry></visual>
+      <xacro:box_inertia m="0.1" x="${0.15*s}" y="${0.17*s}" z="0.06"/>
+    </link>
+    <joint name="payload_bay_joint" type="fixed">
+      <parent link="base_link"/><child link="payload_bay"/>
+      <origin xyz="${lidar_x - 0.01} 0 ${top_z + 0.03}"/>
+    </joint>
+    <!-- red medical cross on both sides of the bay -->
+    <xacro:macro name="red_cross" params="side sign">
+      <link name="cross_${side}"><visual><geometry><box size="0.09 0.004 0.025"/></geometry></visual>
+        <visual><geometry><box size="0.025 0.004 0.05"/></geometry></visual>
+        <xacro:box_inertia m="0.01" x="0.09" y="0.004" z="0.05"/></link>
+      <joint name="cross_${side}_joint" type="fixed"><parent link="payload_bay"/><child link="cross_${side}"/>
+        <origin xyz="0 ${sign*(0.085*s + 0.002)} 0"/></joint>
+      <gazebo reference="cross_${side}"><material>Gazebo/Red</material></gazebo>
+    </xacro:macro>
+    <xacro:red_cross side="left" sign="1"/>
+    <xacro:red_cross side="right" sign="-1"/>
+    <!-- LiDAR pedestal -->
+    <link name="lidar_pedestal"><visual><geometry><cylinder radius="0.03" length="0.035"/></geometry></visual>
+      <xacro:cyl_inertia m="0.02" r="0.03" h="0.035"/></link>
+    <joint name="lidar_pedestal_joint" type="fixed"><parent link="base_link"/><child link="lidar_pedestal"/>
+      <origin xyz="${lidar_x} 0 ${top_z + 0.0775}"/></joint>
+    <!-- AFO fire-ball launcher tube, front, tilted up -->
+    <link name="afo_launcher"><visual><geometry><cylinder radius="0.028" length="0.12"/></geometry></visual>
+      <xacro:cyl_inertia m="0.05" r="0.028" h="0.12"/></link>
+    <joint name="afo_launcher_joint" type="fixed"><parent link="base_link"/><child link="afo_launcher"/>
+      <origin xyz="${0.06*s} ${0.06*s} ${top_z + 0.035}" rpy="0 ${pi/2 - 0.3} 0"/></joint>
+    <!-- the AFO ball and the medical kit are separate Gazebo models carried by world_effects
+         (they follow the robot and disappear from it when deployed) -->
+    <!-- mast with red beacon light (rear corner, within the LiDAR blind radius) -->
+    <link name="mast"><visual><geometry><cylinder radius="0.008" length="0.2"/></geometry></visual>
+      <xacro:cyl_inertia m="0.02" r="0.008" h="0.2"/></link>
+    <joint name="mast_joint" type="fixed"><parent link="base_link"/><child link="mast"/>
+      <origin xyz="${lidar_x - 0.09} ${-0.08*s} ${top_z + 0.1}"/></joint>
+    <link name="beacon_light"><visual><geometry><sphere radius="0.025"/></geometry></visual>
+      <xacro:sphere_inertia m="0.01" r="0.025"/></link>
+    <joint name="beacon_light_joint" type="fixed"><parent link="mast"/><child link="beacon_light"/>
+      <origin xyz="0 0 0.11"/></joint>
+
+    <gazebo reference="payload_bay"><material>Gazebo/White</material></gazebo>
+    <gazebo reference="lidar_pedestal"><material>Gazebo/DarkGrey</material></gazebo>
+    <gazebo reference="afo_launcher"><material>Gazebo/DarkGrey</material></gazebo>
+    <gazebo reference="mast"><material>Gazebo/Grey</material></gazebo>
+    <gazebo reference="beacon_light"><material>Gazebo/RedGlow</material></gazebo>
+  </xacro:if>
+
+  <!-- ================= Gazebo ================= -->
+  <gazebo reference="base_link"><material>Gazebo/$(arg color)</material></gazebo>
+  <!-- with the mesh, the whole STL takes this colour in Gazebo (writer1 blue, writer2 green, executor orange) -->
+  <gazebo reference="lidar_link"><material>Gazebo/Black</material></gazebo>
+
+  <gazebo>
+    <plugin name="diff_drive" filename="libgazebo_ros_diff_drive.so">
+      <ros><namespace>/${ns}</namespace></ros>
+      <left_joint>left_wheel_joint</left_joint>
+      <right_joint>right_wheel_joint</right_joint>
+      <wheel_separation>${wheel_sep}</wheel_separation>
+      <wheel_diameter>${2*wheel_r}</wheel_diameter>
+      <max_wheel_torque>20</max_wheel_torque>
+      <max_wheel_acceleration>2.0</max_wheel_acceleration>
+      <!-- 1 = WORLD: odom frame == world frame. Writers: stands for LiDAR SLAM (+ noise added in writer_explorer).
+           Executor: only uses the wheel VELOCITIES (twist) + its own corrupted dead reckoning. -->
+      <odometry_source>1</odometry_source>
+      <publish_odom>true</publish_odom>
+      <publish_odom_tf>true</publish_odom_tf>
+      <publish_wheel_tf>false</publish_wheel_tf>
+      <odometry_frame>${ns}/odom</odometry_frame>
+      <robot_base_frame>${ns}/base_footprint</robot_base_frame>
+    </plugin>
+
+    <plugin name="joint_states" filename="libgazebo_ros_joint_state_publisher.so">
+      <ros><namespace>/${ns}</namespace></ros>
+      <update_rate>20</update_rate>
+      <joint_name>left_wheel_joint</joint_name>
+      <joint_name>right_wheel_joint</joint_name>
+    </plugin>
+
+    <!-- Ground truth: used ONLY by the simulated "physical world" (RFID floor, sim detector)
+         and for drift evaluation. Robots never use it for control. -->
+    <plugin name="ground_truth" filename="libgazebo_ros_p3d.so">
+      <ros><namespace>/${ns}</namespace><remapping>odom:=ground_truth</remapping></ros>
+      <frame_name>world</frame_name>
+      <body_name>base_footprint</body_name>
+      <update_rate>20</update_rate>
+    </plugin>
+  </gazebo>
+
+  <gazebo reference="lidar_link">
+    <sensor type="ray" name="lidar">
+      <always_on>true</always_on>
+      <update_rate>10</update_rate>
+      <visualize>false</visualize>
+      <ray>
+        <scan><horizontal>
+          <samples>360</samples><resolution>1</resolution>
+          <min_angle>-3.14159</min_angle><max_angle>3.14159</max_angle>
+        </horizontal></scan>
+        <range><min>${lidar_min}</min><max>8.0</max><resolution>0.01</resolution></range>
+      </ray>
+      <plugin name="lidar_plugin" filename="libgazebo_ros_ray_sensor.so">
+        <ros><namespace>/${ns}</namespace><remapping>~/out:=scan</remapping></ros>
+        <output_type>sensor_msgs/LaserScan</output_type>
+        <frame_name>${ns}/lidar_link</frame_name>
+      </plugin>
+    </sensor>
+  </gazebo>
+
+  <xacro:if value="$(arg camera)">
+    <gazebo reference="camera_link">
+      <sensor type="camera" name="camera">
+        <update_rate>5</update_rate>
+        <camera>
+          <horizontal_fov>1.2</horizontal_fov>
+          <image><width>640</width><height>480</height><format>R8G8B8</format></image>
+          <clip><near>0.05</near><far>15</far></clip>
+        </camera>
+        <plugin name="camera_plugin" filename="libgazebo_ros_camera.so">
+          <ros><namespace>/${ns}</namespace></ros>
+          <camera_name>camera</camera_name>
+          <frame_name>${ns}/camera_link</frame_name>
+        </plugin>
+      </sensor>
+    </gazebo>
+  </xacro:if>
+</robot>

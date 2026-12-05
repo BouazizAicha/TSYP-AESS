@@ -1,0 +1,81 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+Visualization Manager:
+  Class: ""
+  Global Options:
+    Background Color: 30; 30; 35
+    Fixed Frame: world
+    Frame Rate: 30
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Grid
+      Enabled: true
+      Cell Size: 0.5
+      Plane Cell Count: 24
+      Offset: {X: 4.5, Y: 0, Z: 0}
+    - Class: rviz_default_plugins/RobotModel
+      Name: writer1
+      Enabled: true
+      Description Source: Topic
+      Description Topic: {Value: /writer1/robot_description}
+      TF Prefix: writer1
+    - Class: rviz_default_plugins/RobotModel
+      Name: writer2
+      Enabled: true
+      Description Source: Topic
+      Description Topic: {Value: /writer2/robot_description}
+      TF Prefix: writer2
+    - Class: rviz_default_plugins/RobotModel
+      Name: executor
+      Enabled: true
+      Description Source: Topic
+      Description Topic: {Value: /executor/robot_description}
+      TF Prefix: executor
+    - Class: rviz_default_plugins/LaserScan
+      Name: scan writer1
+      Enabled: true
+      Topic: {Value: /writer1/scan, Reliability Policy: Best Effort}
+      Size (m): 0.04
+      Color Transformer: FlatColor
+      Color: 80; 160; 255
+    - Class: rviz_default_plugins/LaserScan
+      Name: scan writer2
+      Enabled: true
+      Topic: {Value: /writer2/scan, Reliability Policy: Best Effort}
+      Size (m): 0.04
+      Color Transformer: FlatColor
+      Color: 80; 255; 160
+    - Class: rviz_default_plugins/LaserScan
+      Name: scan executor
+      Enabled: false
+      Topic: {Value: /executor/scan, Reliability Policy: Best Effort}
+      Size (m): 0.04
+    - Class: rviz_default_plugins/MarkerArray
+      Name: RFID floor (physical tags)
+      Enabled: true
+      Topic: {Value: /rfid/floor_markers}
+    - Class: rviz_default_plugins/MarkerArray
+      Name: ONA / Command Post map
+      Enabled: true
+      Topic: {Value: /ona/markers}
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Executor
+      Enabled: true
+      Topic: {Value: /executor/markers}
+    - Class: rviz_default_plugins/Pose
+      Name: Executor estimated pose
+      Enabled: true
+      Topic: {Value: /executor/estimated_pose}
+      Color: 255; 255; 0
+      Shape: Arrow
+  Views:
+    Current:
+      Class: rviz_default_plugins/TopDownOrtho
+      Name: Current View
+      Scale: 80
+      X: 4.5
+      Y: 0
+Window Geometry:
+  Width: 1400
+  Height: 900
