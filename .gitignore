@@ -31,3 +31,6 @@ ona-bundle/
 .DS_Store
 *.local
 .pytest_cache/
+
+# Paquet de cles pour la VM (contient des secrets)
+cles-vm.zip

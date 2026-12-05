@@ -9,22 +9,56 @@ set -e
 cd "$(dirname "$0")"
 
 echo "== The Living Map : ONA sur la VM =="
-[ -f .env ] || { echo "Il manque .env : copiez TOUT le dossier TSYP-AESS depuis Windows (avec .env, secrets/ et broker/)."; exit 1; }
 [ -f /opt/ros/humble/setup.bash ] || { echo "ROS 2 Humble introuvable (/opt/ros/humble)."; exit 1; }
+
+HOST=""
+for a in "$@"; do [[ "$a" != --* ]] && HOST="$a"; done
+
+# Cherche le PC Windows : la passerelle de la VM, puis les adresses habituelles de VirtualBox / VMware
+find_pc() {
+  local port=$1 gw ip
+  gw=$(ip route 2>/dev/null | awk '/default/ {print $3; exit}')
+  for ip in "$HOST" "$gw" "${gw%.*}.1" "${gw%.*}.2" 10.0.2.2 192.168.56.1; do
+    [ -n "$ip" ] && timeout 1 bash -c "</dev/tcp/$ip/$port" 2>/dev/null && { echo "$ip"; return 0; }
+  done
+  return 1
+}
+
+# Première fois : les clés ne sont pas dans git (dépôt public). On les récupère auprès du PC, avec un code.
+if [ ! -f .env ]; then
+  echo
+  echo "Première fois sur cette VM : il faut récupérer les clés du poste de commandement."
+  echo "  1. Sur Windows, double-cliquez PREPARER-VM.bat : un code s'affiche."
+  echo "  2. Tapez ce code ici."
+  echo
+  read -rp "Code affiché sur Windows : " CODE
+  CODE=$(echo "$CODE" | tr -d '[:space:]' | tr 'A-Z' 'a-z')
+  echo "Recherche du PC Windows (port 8099)..."
+  PC=$(find_pc 8099) || { echo "PC introuvable. PREPARER-VM.bat est-il ouvert ? Sinon : bash DEMARRER-VM.sh <adresse IPv4 du PC>"; exit 1; }
+  echo "    trouvé : $PC"
+  python3 - "$PC" "$CODE" <<'PY' || exit 1
+import io, sys, urllib.error, urllib.request, zipfile
+pc, code = sys.argv[1], sys.argv[2]
+try:
+    data = urllib.request.urlopen(f"http://{pc}:8099/{code}", timeout=10).read()
+except urllib.error.HTTPError:
+    print("    Code refusé. Vérifiez-le (ex. ab3k-9xqm) et relancez : bash DEMARRER-VM.sh"); sys.exit(1)
+except Exception as e:
+    print(f"    Échec du téléchargement : {e}"); sys.exit(1)
+z = zipfile.ZipFile(io.BytesIO(data))
+z.extractall(".")
+print(f"    {len(z.namelist())} fichiers de clés installés.")
+PY
+  sed -i 's/\r$//' .env
+  chmod -R go-rwx secrets broker/certs 2>/dev/null || true
+fi
 
 echo "1/4 Dépendances..."
 python3 -c "import paho.mqtt, cryptography" 2>/dev/null || pip3 install --user -q "paho-mqtt>=2.1,<3" "cryptography>=42"
 dpkg -s ros-humble-foxglove-msgs >/dev/null 2>&1 || sudo apt-get install -y -q ros-humble-foxglove-bridge ros-humble-foxglove-msgs
 
 echo "2/4 Recherche du poste de commandement (port 8883)..."
-HOST=""
-for a in "$@"; do [[ "$a" != --* ]] && HOST="$a"; done
-if [ -z "$HOST" ]; then
-  GW=$(ip route | awk '/default/ {print $3; exit}')
-  for ip in "$GW" "${GW%.*}.1" 10.0.2.2 192.168.56.1; do
-    [ -n "$ip" ] && timeout 1 bash -c "</dev/tcp/$ip/8883" 2>/dev/null && HOST="$ip" && break
-  done
-fi
+HOST=$(find_pc 8883) || HOST=""
 if [ -z "$HOST" ]; then
   echo "Poste de commandement introuvable. Sur Windows : lancez DEMARRER-AVEC-VM.bat, puis ici :"
   echo "   bash DEMARRER-VM.sh <adresse IPv4 du PC Windows>   (commande ipconfig sous Windows)"

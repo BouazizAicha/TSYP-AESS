@@ -34,8 +34,10 @@ fichier `diagnostic.txt` à envoyer.
 ### Avec une VM Ubuntu + ROS 2 Humble
 
 1. Sur Windows : double-clic sur **`DEMARRER-AVEC-VM.bat`** (la première fois, il crée aussi les secrets).
-2. Copiez **tout** le dossier `TSYP-AESS` sur la VM (avec `.env`, `secrets/`, `broker/` : ils ne sont pas dans Git).
-3. Sur la VM, dans ce dossier : `bash DEMARRER-VM.sh`.
+2. Sur la VM : `git clone` du dépôt (ou `git pull`), puis dans le dossier : `bash DEMARRER-VM.sh`.
+3. **Première fois seulement** : le script demande un code. Sur Windows, double-cliquez **`PREPARER-VM.bat`** et tapez le code affiché.
+   La VM récupère alors les clés (`.env`, `secrets/`, `broker/certs/`) directement auprès du PC, par le réseau local.
+   Les clés ne passent jamais par GitHub : le code est à usage unique, valable 15 minutes, et le serveur s'arrête après l'envoi.
 
 Le script installe ce qui manque, trouve le PC tout seul, teste la connexion sécurisée (et dit quoi faire si
 elle échoue), puis lance ROS 2 : simulateurs de la phase 1, bridge sécurisé, Foxglove. Variantes :
