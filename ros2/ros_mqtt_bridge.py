@@ -16,9 +16,15 @@ Pont ROS 2 (Humble) <-> MQTT pour le Command Post.
 
   Simulation de l'equipe (living_map_ws, Gazebo) - phase 2 :
     /ona/parsed_targets (JSON agrege de ona_gateway) -> targets/<type>-<writer>-<seq> + ona/trails + ona/site
-    /<robot>/odom (writer1, writer2, executor...)    -> robots/<robot>   (2 Hz)
-    /<robot>/scan (LiDAR)                            -> ona/map  : carte construite au fil des scans (toutes les 2 s)
+    /<robot>/odom (writer1, writer2, executor...)    -> robots/<robot>   (seulement au contact d'un relais)
+    /<robot>/scan (LiDAR)                            -> ona/map  : carte construite avec les scans rapatries
+    /ona/mission_proposal (briefing propose par l'ONA) -> garde ; le poste valide -> /ona/mission (latched)
     Robots suivis : variable ROBOTS (def. writer1,writer2,executor).
+
+  Zero radio dans la zone (regle du challenge) : un Writer ne parle a l'ONA que pres d'un Strong Node
+  (STRONG_NODES, rayon 1 m comme writer_rta) ; l'Executor seulement a l'entree. Entre deux relais, ses
+  scans LiDAR restent a bord et arrivent d'un coup au relais suivant : la carte se remplit par morceaux.
+  LIVE_TELEMETRY=1 : positions et scans en direct (debogage uniquement, hors regle du challenge).
 
 Securite (phase 2) :
   - connexion MQTT en TLS mutuel (certificat client ona_bridge + mot de passe), voir scripts/setup.py ;
@@ -43,7 +49,7 @@ import rclpy
 from diagnostic_msgs.msg import DiagnosticArray
 from nav_msgs.msg import Odometry
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from sensor_msgs.msg import BatteryState, LaserScan
 from std_msgs.msg import String
 
@@ -164,6 +170,17 @@ class RosMqttBridge(Node):
         self.last_trails_pub = 0.0
         self.origin = None
         self.last_site_pub = 0.0
+        self.contact = lm.RadioContact(lm.parse_nodes(os.environ.get('STRONG_NODES')),
+                                       float(os.environ.get('UPLINK_RADIUS', '1.0')))
+        self.live = os.environ.get('LIVE_TELEMETRY', '0') == '1'
+        self.scan_buffer = lm.ScanBuffer()
+        self.in_contact = {}      # nom -> bool (dernier etat connu, pour journaliser les passages)
+        self.proposal = None      # briefing propose par l'ONA (/ona/mission_proposal)
+        self.livmap_plan = None   # mission validee par le poste, envoyee a l'Executor
+        latched = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
+                             durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.mission_pub = self.create_publisher(String, '/ona/mission', latched)
+        self.create_subscription(String, '/ona/mission_proposal', self.on_mission_proposal, latched)
         for name in self.robot_names:
             self.create_subscription(Odometry, f'/{name}/odom', lambda m, n=name: self.on_robot_odom(n, m),
                                      qos_profile_sensor_data)
@@ -255,8 +272,62 @@ class RosMqttBridge(Node):
         if pose is None or now - pose[3] > 1.0 or now - self.last_scan.get(name, 0.0) < SCAN_PERIOD_S:
             return
         self.last_scan[name] = now
-        self.grid.integrate(pose[0], pose[1], pose[2], msg.ranges, msg.angle_min, msg.angle_increment,
-                            msg.range_min, msg.range_max, sensor_dx=LIDAR_DX)
+        scan = (pose[0], pose[1], pose[2], list(msg.ranges), msg.angle_min, msg.angle_increment,
+                msg.range_min, msg.range_max)
+        if self.live or self.contact.in_contact(name, pose[0], pose[1]):
+            self.integrate_scans(name, self.scan_buffer.flush(name) + [scan])
+        else:
+            self.scan_buffer.add(name, scan)   # garde a bord : pas de radio ici
+
+    def integrate_scans(self, name, scans):
+        for (x, y, yaw, ranges, amin, ainc, rmin, rmax) in scans:
+            self.grid.integrate(x, y, yaw, ranges, amin, ainc, rmin, rmax, sensor_dx=LIDAR_DX)
+        if len(scans) > 5:
+            self.get_logger().info(f'{name} au relais : {len(scans)} scans LiDAR rapatries sur la carte')
+
+    def check_contact(self, name, x, y):
+        """Passage pres d'un relais : on vide les scans gardes a bord, et on le journalise."""
+        ok = self.live or self.contact.in_contact(name, x, y)
+        if ok and self.scan_buffer.pending(name):
+            self.integrate_scans(name, self.scan_buffer.flush(name))
+        if ok != self.in_contact.get(name):
+            self.in_contact[name] = ok
+        return ok
+
+    # ---------- mission : proposee par l'ONA, validee au poste, lue par l'Executor ----------
+    @guarded
+    def on_mission_proposal(self, msg):
+        try:
+            prop = json.loads(msg.data)
+        except ValueError:
+            return
+        if isinstance(prop, dict) and isinstance(prop.get('targets'), list):
+            first = self.proposal is None
+            self.proposal = prop
+            if first:
+                self.get_logger().info('briefing propose par l\'ONA recu : en attente de validation au poste de commandement')
+
+    def start_livmap_plan(self, payload, now):
+        """Plan valide par l'operateur -> /ona/mission (format living_map) : l'Executor part avec CE briefing."""
+        ids = [it.get('id') for it in payload.get('items', []) if isinstance(it, dict)]
+        exec_state = str(self.exec_status.get('state', 'wait_briefing')).lower()
+        if exec_state not in ('wait_briefing', 'unknown', ''):
+            self.emit_event({'key': f'plan-refused-{payload.get("planId")}', 'type': 'system', 'severity': 'warn',
+                             'now': now, 'pos': (0.0, 0.0),
+                             'note': "Plan refusé : l'Executor est déjà dans la zone sans radio, il n'est plus joignable"})
+            return True
+        mission = lm.plan_to_mission(self.proposal, ids, str(payload.get('planId')), str(payload.get('createdBy', 'cp')))
+        if mission is None:
+            return False
+        self.mission_pub.publish(String(data=json.dumps(mission)))
+        self.livmap_plan = {'id': f"M-{payload.get('planId')}", 'ids': ids, 'since': now}
+        upd = {'id': self.livmap_plan['id'], 'targetRobot': 'executor', 'status': 'active',
+               'objective': f"Briefing valide au poste : {' -> '.join(ids)}",
+               'target': {'beaconId': None, 'pos': None}, 'ts': lm.iso_utc(now)}
+        self.out.publish(f"missions/{upd['id']}", upd)
+        self.last_mission_pub = now
+        self.get_logger().warn(f"BRIEFING VALIDE AU POSTE -> /ona/mission : {ids}")
+        return True
 
     @guarded
     def tick_map(self):
@@ -381,6 +452,11 @@ class RosMqttBridge(Node):
         return True
 
     def start_plan(self, payload, now):
+        if self.proposal is not None and self.start_livmap_plan(payload, now):
+            return
+        return self.start_plan_sim(payload, now)
+
+    def start_plan_sim(self, payload, now):
         """Plan du poste de commandement (ordre propose par l'IA, valide par l'operateur) :
         remplace la mission en cours, puis les etapes s'enchainent a chaque mission terminee."""
         items = [it for it in payload.get('items', []) if isinstance(it, dict) and isinstance(it.get('pos'), dict)]
@@ -444,6 +520,7 @@ class RosMqttBridge(Node):
         self.beacons.clear()
         self.targets.clear()
         self.grid.reset()
+        self.scan_buffer.clear()
         self.map_sent_version = -1
         self.trails = {}
         self.livmap_ts = {}
@@ -468,6 +545,19 @@ class RosMqttBridge(Node):
             self.reset_map()
         elif action == 'set-zone':
             self.set_zone(payload.get('polygon'))
+        elif action == 'cancel-mission' and self.livmap_plan is not None:
+            exec_state = str(self.exec_status.get('state', 'wait_briefing')).lower()
+            if exec_state in ('wait_briefing', 'unknown', ''):
+                self.mission_pub.publish(String(data=json.dumps({'targets': [], 'trails': {}})))
+                upd = {'id': self.livmap_plan['id'], 'targetRobot': 'executor', 'status': 'cancelled',
+                       'objective': 'Briefing retire avant l\'entree de l\'Executor',
+                       'target': {'beaconId': None, 'pos': None}, 'ts': lm.iso_utc(now)}
+                self.out.publish(f"missions/{upd['id']}", upd)
+                self.livmap_plan = None
+            else:
+                self.emit_event({'key': f'cancel-refused-{int(now)}', 'type': 'system', 'severity': 'warn', 'now': now,
+                                 'pos': (0.0, 0.0),
+                                 'note': "Annulation impossible : l'Executor est dans la zone sans radio, il n'est plus joignable"})
         elif action == 'cancel-mission':
             self.plan = []
             res = self.missions.cancel({}, now)
@@ -487,19 +577,28 @@ class RosMqttBridge(Node):
             topic, payload = core.make_telemetry(
                 self.robot_id, self.pos, self.theta, self.batt_pct, self.health.robot_state(), self.odom_t)
             self.out.publish(topic, payload)
-        if self.exec_t is not None:
+        if self.exec_t is not None and 'executor' not in self.poses:
             topic, payload = core.make_telemetry(
                 'executor', self.exec_pos, self.exec_theta, self.exec_status.get('battery'),
                 str(self.exec_status.get('state', 'unknown')), self.exec_t)
             self.out.publish(topic, payload)
         for name, (x, y, yaw, t) in self.poses.items():
-            if name == 'executor' and self.exec_t is not None:
-                continue   # deja publie ci-dessus (avec l'etat de mission)
+            # pas de radio dans la zone : position transmise seulement au contact d'un relais
+            if not self.check_contact(name, x, y):
+                continue
             state = self.states.get(name, 'exploring' if name.startswith('writer') else 'unknown')
             if name == 'executor':
                 state = str(self.exec_status.get('state', state))
             topic, payload = core.make_telemetry(name, (x, y), yaw, None, state, t)
             self.out.publish(topic, payload)
+        if self.livmap_plan and self.in_contact.get('executor'):
+            st = str(self.exec_status.get('state', '')).lower()
+            if st in ('finished', 'done') and now - self.livmap_plan['since'] > 5:
+                upd = {'id': self.livmap_plan['id'], 'targetRobot': 'executor', 'status': 'done',
+                       'objective': f"Executor revenu a l'entree : {' -> '.join(self.livmap_plan['ids'])}",
+                       'target': {'beaconId': None, 'pos': None}, 'ts': lm.iso_utc(now)}
+                self.out.publish(f"missions/{upd['id']}", upd)
+                self.livmap_plan = None
         # keepalive (ts d'origine conserve) : cibles, balises, mission
         for t, rec in list(self.targets.items()):
             if now - rec[2] > TARGET_TTL_S:

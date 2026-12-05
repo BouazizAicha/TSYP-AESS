@@ -114,6 +114,12 @@ export default function MissionPanel(props: Props) {
       <p className={`mission-src ${edited ? 'edited' : ''}`}>
         {edited ? 'Ordre modifié par vous : l’IA ne le change plus.' : 'Ordre proposé par l’IA, mis à jour en direct. Modifiez-le si besoin, puis envoyez.'}
       </p>
+      {targets.some((t) => t.staleness_source === 'ona') && (
+        <p className="muted small">
+          Le briefing part à l’Executor par l’ONA, à l’entrée. Une fois entré, il n’est plus joignable (zone sans radio) :
+          la mission ne peut plus être modifiée ni annulée.
+        </p>
+      )}
       {proposal?.rationale && !edited && (
         <details className="why-detail"><summary>Comment l’IA a choisi cet ordre</summary><p className="muted small">{proposal.rationale}</p></details>
       )}

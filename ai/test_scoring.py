@@ -38,7 +38,23 @@ class DecisionEngineTest(unittest.TestCase):
         near, far = self.by_id(r, "T-near"), self.by_id(r, "T-far")
         self.assertGreater(near["score"], far["score"])
         self.assertTrue(any(c["factor"] == "proximity" for c in near["contributions"]))
-        self.assertEqual(r["mission_proposal"]["target_ids"][0], "T-near")
+        # le feu qui menace une victime passe d'abord (l'Executor emporte une balle extinctrice), puis les victimes
+        ids = r["mission_proposal"]["target_ids"]
+        self.assertEqual(ids[0], "F-1")
+        self.assertLess(ids.index("T-near"), ids.index("T-far"))
+
+    def test_ona_staleness_is_the_reference(self):
+        m = msg("V-ona", "victim", self.now - 30, conf=0.92)
+        m["ona"] = {"pod": 0.40, "sigma": 0.6, "status": "RESCOUT", "ageS": 300.0, "timeScale": 10.0}
+        self.e.ingest(m, self.now)
+        r = self.e.evaluate(self.now)
+        t = self.by_id(r, "V-ona")
+        conf = next(c for c in t["contributions"] if c["factor"] == "confidence")
+        self.assertEqual(conf["points"], 8.0)                       # 20 x pod de l'ONA
+        self.assertIn("ONA", conf["label"])
+        self.assertEqual(t["status"], "STALE")
+        self.assertTrue(any("RESCOUT" in lim for lim in t["limits"]))
+        self.assertNotIn("V-ona", r["mission_proposal"]["target_ids"])   # l'opérateur peut l'ajouter lui-même
 
     def test_position_jump_is_flagged_and_discarded(self):
         self.e.ingest(msg("T-1", "victim", self.now, dy=0), self.now)

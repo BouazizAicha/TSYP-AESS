@@ -75,8 +75,9 @@
   },
   "sigma_max_m": 50,
   "robots": {
-    "live_s": 5,
-    "lost_s": 15
+    "_comment": "Zone sans radio : un robot ne donne sa position qu'au contact d'un relais (Strong Node). Au-delà de live_s sans contact, il est « hors de portée » (normal) ; au-delà de lost_s, « sans contact » (peut-être détruit).",
+    "live_s": 30,
+    "lost_s": 120
   },
   "link": {
     "degraded_s": 3,
@@ -92,6 +93,10 @@
       "gas",
       "structural",
       "hazard"
+    ],
+    "mission_types": [
+      "victim",
+      "fire"
     ]
   }
 }

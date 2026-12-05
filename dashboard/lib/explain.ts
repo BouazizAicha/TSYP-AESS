@@ -73,8 +73,10 @@ export function penalties(t: TargetView, ai: AiTarget): Reason[] {
   if (cost >= 0.5) out.push({ text: `Information vieille de ${age(t.age_s)} : la situation a pu changer`, points: -cost });
   for (const c of ai.contributions) {
     if (c.points >= 0 || c.factor === 'freshness') continue;
-    if (c.factor === 'uncertainty') out.push({ text: `Position imprécise (±${Math.round(t.sigma_x_eff > t.sigma_y_eff ? t.sigma_x_eff : t.sigma_y_eff)} m)`, points: c.points });
-    else if (c.factor === 'coherence') out.push({ text: 'Donnée incohérente : à vérifier', points: c.points });
+    if (c.factor === 'uncertainty') {
+      const sig = Math.max(t.sigma_x_eff, t.sigma_y_eff);
+      out.push({ text: `Position imprécise (±${sig < 10 ? sig.toFixed(1).replace('.', ',') : Math.round(sig)} m)`, points: c.points });
+    } else if (c.factor === 'coherence') out.push({ text: 'Donnée incohérente : à vérifier', points: c.points });
     else out.push({ text: c.label, points: c.points });
   }
   return out.filter((r) => Math.abs(r.points) >= 0.5).sort((a, b) => a.points - b.points);

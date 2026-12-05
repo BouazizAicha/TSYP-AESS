@@ -40,6 +40,7 @@ L'opérateur peut alors **passer outre** en un clic (**Passer en tête de la mis
 | Explication | Chaque score est accompagné de ses facteurs (bouton « Pourquoi ? »). |
 | Compréhensible | Phrases simples (« Information vieille de 3 min : la situation a pu changer »), pas de jargon. |
 | Exactitude de l'explication | Le score **est** la somme des lignes affichées (« Détail du calcul »). Les phrases ne font que reformuler ces lignes. |
+| Une seule vérité | La confiance, l'incertitude et le statut RESCOUT viennent du Staleness Engine de l'ONA : l'IA, l'opérateur et l'Executor voient les mêmes valeurs. |
 | Limites connues | Incohérences, détections peu sûres et données trop anciennes sont affichées comme « Limite » ou « Incohérence ». |
 
-Contrôle humain : l'IA propose l'ordre de la mission, l'opérateur le garde, le modifie ou le remet à zéro (« Revenir à l'IA ») avant l'envoi.
+Contrôle humain : une cible que l'ONA juge trop vieille (RESCOUT) n'est jamais proposée par l'IA, mais l'opérateur peut l'ajouter en connaissance de cause ; elle part alors comme active. L'IA propose l'ordre de la mission, l'opérateur le garde, le modifie ou le remet à zéro (« Revenir à l'IA ») avant l'envoi.

@@ -50,6 +50,8 @@ interface PointRecord {
   first_seen: number;
   updates: number;
   acknowledged_by?: string;
+  /** Vieillissement fourni par l'ONA, et l'instant (poste) où on l'a reçu. */
+  ona?: { pod: number; sigma: number; status: 'ACTIVE' | 'RESCOUT'; ageS: number; timeScale?: number; at: number };
 }
 
 export interface PlanItem {
@@ -273,6 +275,7 @@ export class StateService implements OnModuleInit, OnModuleDestroy {
           sigma_x: d.uncertainty?.sigmaX ?? 1, sigma_y: d.uncertainty?.sigmaY ?? 1,
           orientation: d.uncertainty?.angleDeg ?? 0,
           info: '', severity: d.severity ?? null, source: d.source ?? null, flagged_lost: d.status === 'lost',
+          ona: d.staleness ? { ...d.staleness, at: t } : undefined,
         }, t);
       }
     } else if (family === 'beacons') {
@@ -341,7 +344,7 @@ export class StateService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private upsertPoint(p: Omit<PointRecord, 'received_at' | 'first_seen' | 'updates' | 'acknowledged_by'>, t: number): void {
+  private upsertPoint(p: Omit<PointRecord, 'received_at' | 'first_seen' | 'updates' | 'acknowledged_by' | 'ona'> & { ona?: PointRecord['ona'] }, t: number): void {
     const existing = this.points.get(p.id);
     if (!existing) {
       this.points.set(p.id, { ...p, received_at: t, first_seen: t, updates: 1 });
@@ -355,6 +358,7 @@ export class StateService implements OnModuleInit, OnModuleDestroy {
       return;
     }
     if (p.ts < existing.ts) return; // message plus ancien : on garde le plus récent
+    if (!p.ona) delete existing.ona;
     const fresher = p.ts > existing.ts;
     Object.assign(existing, p, { received_at: t, updates: existing.updates + (fresher ? 1 : 0) });
   }
@@ -431,6 +435,12 @@ export class StateService implements OnModuleInit, OnModuleDestroy {
       const halfLife = beacon ? shared.beacons.half_life_s : cfg.half_life_s;
       const growth = (cfg.sigma_growth_m_per_min * age) / 60;
       const { latitude, longitude } = localToLatLon(p.x, p.y);
+      // L'ONA calcule déjà le vieillissement (le même que reçoit l'Executor) : on l'affiche tel quel
+      const ona = p.ona;
+      const onaAge = ona ? ona.ageS + (t - ona.at) * (ona.timeScale ?? 1) : null;
+      const onaStatus: Freshness | null = ona
+        ? ona.status === 'RESCOUT' || ona.pod < 0.6 * Math.max(p.confidence, 1e-6) ? 'STALE' : 'LIVE'
+        : null;
       return {
         target_id: p.id,
         kind: p.kind,
@@ -444,17 +454,20 @@ export class StateService implements OnModuleInit, OnModuleDestroy {
         latitude,
         longitude,
         timestamp: p.ts,
-        age_s: age,
+        age_s: onaAge ?? age,
         received_age_s: t - p.received_at,
-        status: p.flagged_lost ? 'LOST' : this.freshness(age, live, lost),
+        status: p.flagged_lost ? 'LOST' : onaStatus ?? this.freshness(age, live, lost),
+        rescout: ona?.status === 'RESCOUT',
+        time_scale: ona?.timeScale ?? 1,
+        staleness_source: ona ? 'ona' : 'poste',
         live_s: live,
         lost_s: lost,
         confidence: p.confidence,
-        confidence_eff: p.confidence * Math.pow(0.5, age / halfLife),
+        confidence_eff: ona ? ona.pod : p.confidence * Math.pow(0.5, age / halfLife),
         sigma_x: p.sigma_x,
         sigma_y: p.sigma_y,
-        sigma_x_eff: Math.min(shared.sigma_max_m, p.sigma_x + growth),
-        sigma_y_eff: Math.min(shared.sigma_max_m, p.sigma_y + growth),
+        sigma_x_eff: ona ? ona.sigma : Math.min(shared.sigma_max_m, p.sigma_x + growth),
+        sigma_y_eff: ona ? ona.sigma : Math.min(shared.sigma_max_m, p.sigma_y + growth),
         orientation: p.orientation,
         first_seen: p.first_seen,
         updates: p.updates,
@@ -577,16 +590,17 @@ export class StateService implements OnModuleInit, OnModuleDestroy {
     for (const r of snap.robots) {
       const key = `r:${r.robot_id}`;
       const prev = this.lastStatus.get(key);
-      if (prev !== r.status && (prev || r.status === 'LIVE')) {
-        const name = r.robot_id === 'writer' ? 'Writer' : r.robot_id === 'executor' ? 'Executor' : r.robot_id;
+      // Entre deux relais, un robot est normalement hors de portée radio : on ne journalise que la perte
+      // (aucun contact depuis longtemps) et le retour après une perte.
+      const notable = r.status === 'LOST' || (r.status === 'LIVE' && (prev === 'LOST' || prev === undefined));
+      if (prev !== r.status && notable) {
+        const name = r.robot_id === 'writer' ? 'Writer' : r.robot_id === 'executor' ? 'Executor' : r.robot_id.replace(/^writer/, 'Writer ');
         const text =
           r.status === 'LIVE'
-            ? `${name} en ligne`
-            : r.status === 'STALE'
-              ? `${name} silencieux depuis ${Math.round(r.age_s)} s`
-              : r.robot_id === 'writer'
-                ? `${name} perdu : ses balises restent sur la carte`
-                : `${name} perdu : plus de position reçue`;
+            ? `${name} en contact radio${prev === 'LOST' ? ' de nouveau' : ''}`
+            : r.role === 'writer'
+              ? `${name} sans contact depuis ${Math.round(r.age_s)} s : peut-être détruit. Ses balises restent sur la carte`
+              : `${name} sans contact depuis ${Math.round(r.age_s)} s (zone sans radio)`;
         this.journal.record({
           kind: 'system', level: r.status === 'LOST' ? 'critical' : r.status === 'STALE' ? 'caution' : 'info',
           actor: 'système', action: 'robot_status', text, data: { robot_id: r.robot_id, status: r.status },

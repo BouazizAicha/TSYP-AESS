@@ -13,8 +13,9 @@ export function ellipsePoints(
 ): [number, number][] {
   const mPerDegLat = 111_320;
   const mPerDegLon = 111_320 * Math.cos((lat * Math.PI) / 180);
-  const a = Math.max(sigmaX, 0.5);
-  const b = Math.max(sigmaY, 0.5);
+  // 5 cm au minimum : dans une arène de 10 m, l'incertitude réelle (quelques dizaines de cm) doit se voir
+  const a = Math.max(sigmaX, 0.05);
+  const b = Math.max(sigmaY, 0.05);
   const th = (orientationDeg * Math.PI) / 180;
   const pts: [number, number][] = [];
   for (let i = 0; i < steps; i++) {

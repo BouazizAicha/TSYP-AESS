@@ -41,6 +41,7 @@ def to_engine(topic: str, d: dict, cfg: dict) -> dict | None:
             "sigma_x": u.get("sigmaX", beacon_sigma if kind == "beacon" else 1.0),
             "sigma_y": u.get("sigmaY", beacon_sigma if kind == "beacon" else 1.0),
             "lost": d.get("status") in ("lost", "expired"),
+            "ona": d.get("staleness") if isinstance(d.get("staleness"), dict) else None,
         }
     except (KeyError, TypeError, ValueError):
         return None

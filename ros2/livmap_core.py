@@ -128,6 +128,81 @@ class OccupancyGrid:
         }
 
 
+# --------------------------------------------------------------------------- liaison radio (zéro radio à l'intérieur)
+DEFAULT_STRONG_NODES = [(0.0, 0.0), (4.75, 2.5), (5.5, -2.5), (8.25, 0.0)]   # mission.yaml : ona.strong_nodes
+
+
+def parse_nodes(text: str | None):
+    """'x1,y1,x2,y2,...' -> [(x1, y1), ...] ; valeurs de mission.yaml par défaut."""
+    if not text:
+        return list(DEFAULT_STRONG_NODES)
+    v = [float(x) for x in text.replace(';', ',').split(',') if x.strip()]
+    return [(v[i], v[i + 1]) for i in range(0, len(v) - 1, 2)] or list(DEFAULT_STRONG_NODES)
+
+
+class RadioContact:
+    """
+    Règle du challenge : aucune liaison radio dans la zone sinistrée. Un Writer ne parle à l'ONA que
+    près d'un Strong Node (rayon uplink_radius de writer_rta, 1 m). L'Executor n'a aucune radio pendant
+    sa mission : il ne reparle à l'ONA qu'à l'entrée (premier nœud, l'ONA elle-même).
+    """
+
+    def __init__(self, nodes, radius: float = 1.0):
+        self.nodes = list(nodes)
+        self.radius = radius
+
+    def in_contact(self, name: str, x: float, y: float) -> bool:
+        nodes = self.nodes[:1] if name.startswith('executor') else self.nodes
+        return any(math.hypot(x - nx, y - ny) < self.radius for nx, ny in nodes)
+
+
+class ScanBuffer:
+    """Scans gardés à bord du robot tant qu'il est hors de portée ; vidés d'un coup au prochain relais."""
+
+    def __init__(self, max_scans: int = 3000):
+        self.max = max_scans
+        self.items = {}
+
+    def add(self, name: str, scan: tuple) -> None:
+        q = self.items.setdefault(name, [])
+        q.append(scan)
+        if len(q) > self.max:
+            del q[: len(q) - self.max]
+
+    def flush(self, name: str) -> list:
+        return self.items.pop(name, [])
+
+    def pending(self, name: str) -> int:
+        return len(self.items.get(name, []))
+
+    def clear(self) -> None:
+        self.items.clear()
+
+
+def plan_to_mission(proposal: dict, ids: list, plan_id: str, by: str) -> dict | None:
+    """
+    Mission validée au poste -> format lu par living_map/executor.py sur /ona/mission :
+    seulement les cibles choisies par l'opérateur, dans SON ordre (cp_order). Une cible que l'ONA
+    jugeait périmée (RESCOUT) mais que l'opérateur garde est forcée ACTIVE : l'humain décide.
+    """
+    if not isinstance(proposal, dict) or not isinstance(proposal.get('targets'), list):
+        return None
+    by_ref = {(str(t.get('writer')), int(_f(t.get('seq'), -1))): t for t in proposal['targets'] if isinstance(t, dict)}
+    chosen = []
+    for tid in ids:
+        m = re.fullmatch(r'(victim|fire|hazard)-(.+)-(\d+)', str(tid))
+        if not m:
+            continue
+        t = by_ref.get((m.group(2), int(m.group(3))))
+        if t is not None:
+            chosen.append({**t, 'status': 'ACTIVE'})
+    if not chosen:
+        return None
+    return {'targets': chosen, 'trails': proposal.get('trails', {}),
+            'cp_order': [[t['writer'], t['seq']] for t in chosen],
+            'approved_by': by, 'plan_id': plan_id}
+
+
 # --------------------------------------------------------------------------- living_map_ws -> contrat MQTT
 EVENT_TYPES = {1: 'victim', 2: 'fire', 3: 'hazard'}
 EVENT_SEVERITY = {1: 'critical', 2: 'critical', 3: 'warn'}
@@ -173,6 +248,8 @@ def convert_livmap(raw: dict, now_wall: float, sigma_m: float = 0.3):
         seq = int(_f(t.get('seq'), 0) or 0)
         age = max(0.0, stamp - (_f(t.get('timestamp'), stamp) or stamp))
         tid = f'{EVENT_TYPES[code]}-{writer}-{seq}'
+        ona_age = _f(t.get('age_s'))
+        scale = (ona_age / age) if (ona_age is not None and age > 0.5) else None
         payload = {
             'id': tid, 'pos': {'x': round(x, 3), 'y': round(y, 3)}, 'theta': 0.0,
             'ts': iso_utc(now_wall - age),
@@ -180,7 +257,18 @@ def convert_livmap(raw: dict, now_wall: float, sigma_m: float = 0.3):
             'source': 'ona', 'status': 'tracked', 'eventType': EVENT_TYPES[code],
             'severity': EVENT_SEVERITY[code],
             'uncertainty': {'sigmaX': sigma_m, 'sigmaY': sigma_m, 'angleDeg': 0.0},
+            'ref': {'writer': writer, 'seq': seq},
         }
+        # Vieillissement calculé par l'ONA (Staleness Engine) : c'est la référence, la même que l'Executor reçoit
+        if _f(t.get('pod')) is not None:
+            payload['staleness'] = {
+                'pod': round(min(1.0, max(0.0, _f(t.get('pod')))), 4),
+                'sigma': round(max(0.0, _f(t.get('sigma'), sigma_m)), 3),
+                'status': 'RESCOUT' if t.get('status') == 'RESCOUT' else 'ACTIVE',
+                'ageS': round(ona_age if ona_age is not None else age, 1),
+                'timeScale': round(scale, 2) if scale else 1.0,
+            }
+            payload['uncertainty']['sigmaX'] = payload['uncertainty']['sigmaY'] = payload['staleness']['sigma']
         targets.append((f'targets/{tid}', payload))
     trails = {}
     if isinstance(raw.get('trails'), dict):

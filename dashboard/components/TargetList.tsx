@@ -84,6 +84,7 @@ export default function TargetList(props: Props) {
               <div className="target-actions">
                 {!t.acknowledged_by && t.status !== 'LOST' && <span className="tag-new">Nouveau</span>}
                 {ai && ai.flags.length > 0 && <span className="tag-flag">À vérifier</span>}
+                {t.rescout && <span className="tag-flag" title="L'ONA juge l'information trop vieille">À re-explorer</span>}
                 {t.acknowledged_by && <span className="tag-ok">✓ vu par {t.acknowledged_by}</span>}
                 <span className="spacer" />
                 {ai && (
@@ -130,6 +131,12 @@ export default function TargetList(props: Props) {
                     <p key={l} className="note caution">Limite : {l}</p>
                   ))}
 
+                  {t.rescout && (
+                    <div className="note context">
+                      <strong>L’ONA demande une re-exploration (RESCOUT)</strong>
+                      <p>Sa confiance est tombée sous le seuil : l’IA ne la propose pas. Si vous savez qu’elle est toujours valable, vous pouvez quand même l’envoyer : l’Executor la traitera comme active.</p>
+                    </div>
+                  )}
                   {ctx && (
                     <div className="note context">
                       <strong>Ce que l’IA ne sait pas</strong>
@@ -165,6 +172,9 @@ export default function TargetList(props: Props) {
                       </tbody>
                     </table>
                     <p className="muted small">
+                      {t.staleness_source === 'ona'
+                        ? `Vieillissement calculé par l’ONA${(t.time_scale ?? 1) > 1.05 ? ` (temps accéléré ×${Math.round(t.time_scale ?? 1)} pour la démo)` : ''} · `
+                        : ''}
                       {t.kind === 'beacon' ? `Balise déposée il y a ${fmtAge(t.age_s)}` : `Reçue ${t.updates} fois`} · position locale ({t.x.toFixed(1)} m, {t.y.toFixed(1)} m) · source {t.source ?? '—'} · modèle {snap?.ai?.model ?? '—'}
                     </p>
                   </details>

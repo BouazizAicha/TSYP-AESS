@@ -31,6 +31,23 @@ fichier `diagnostic.txt` à envoyer.
 | Foxglove (avec ROS) | `wss://localhost:8765`, layouts dans `foxglove/` ([docs/FOXGLOVE.md](docs/FOXGLOVE.md)) |
 | Broker MQTT | `localhost:8883` (TLS mutuel) |
 
+### Avec la simulation de l'équipe (living_map_ws : Gazebo, 2 Writers, 1 Executor)
+
+Une seule fois, sur la VM, pour que l'Executor attende la validation du poste de commandement :
+```bash
+python3 integration/patch_living_map_ws.py ~/livmap/living_map_ws
+cd ~/livmap/living_map_ws && colcon build --packages-select living_map
+```
+Ensuite, à chaque démo :
+1. Windows : double-clic sur **`DEMARRER-AVEC-VM.bat`**.
+2. VM, terminal 1 : `source ~/livmap/living_map_ws/install/setup.bash && ros2 launch living_map sim.launch.py`
+3. VM, terminal 2 : `cd ~/TSYP-AESS && bash DEMARRER-VM.sh <IP du PC>` (la simulation de l'équipe est détectée :
+   pas de faux robots).
+
+La carte se construit avec les LiDAR des robots, **par morceaux, à chaque passage près d'un relais** (zéro radio dans
+la zone). L'ONA propose le briefing ; l'opérateur le valide dans l'onglet Mission ; l'Executor part avec.
+Correspondance avec le cahier des charges : [`docs/CONFORMITE.md`](docs/CONFORMITE.md).
+
 ### Avec une VM Ubuntu + ROS 2 Humble
 
 1. Sur Windows : double-clic sur **`DEMARRER-AVEC-VM.bat`** (la première fois, il crée aussi les secrets).

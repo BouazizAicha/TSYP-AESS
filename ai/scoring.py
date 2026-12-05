@@ -35,6 +35,7 @@ class Report:
     sigma: float
     kind: str = "target"      # "target" (cible suivie) ou "beacon" (balise déposée par le Writer)
     lost: bool = False        # cible marquée perdue par l'ONA, ou balise expirée
+    ona: dict | None = None   # vieillissement calculé par l'ONA (pod, sigma, status, ageS) : prioritaire
 
     @classmethod
     def from_msg(cls, m: dict) -> "Report":
@@ -48,6 +49,7 @@ class Report:
             sigma=max(float(m.get("sigma_x", 0) or 0), float(m.get("sigma_y", 0) or 0)),
             kind=str(m.get("kind", "target")),
             lost=bool(m.get("lost", False)),
+            ona=m.get("ona") if isinstance(m.get("ona"), dict) else None,
         )
 
 
@@ -126,6 +128,11 @@ class DecisionEngine:
             age = max(0.0, now - r.timestamp)
             t = self.types.get(r.event_type)
             status = self._status(r, age)
+            if r.ona:   # même vieillissement que l'ONA et l'Executor (une seule vérité)
+                age = float(r.ona.get("ageS", age))
+                pod0 = max(r.confidence, 1e-6)
+                low = float(r.ona.get("pod", pod0)) < 0.6 * pod0
+                status = "STALE" if (r.ona.get("status") == "RESCOUT" or low) else "LIVE"
             rows.append({"tr": tr, "r": r, "age": age, "t": t, "status": status})
 
         active = [x for x in rows if x["status"] != "LOST"]
@@ -141,8 +148,11 @@ class DecisionEngine:
 
             half_life = self.beacons["half_life_s"] if r.kind == "beacon" else (t or self.default)["half_life_s"]
             conf_eff = r.confidence * 0.5 ** (age / half_life)
+            src = "après vieillissement"
+            if r.ona and r.ona.get("pod") is not None:
+                conf_eff, src = float(r.ona["pod"]), "calculée par l'ONA"
             contribs.append({"factor": "confidence",
-                             "label": f"Confiance {conf_eff:.2f} après vieillissement (initiale {r.confidence:.2f})",
+                             "label": f"Confiance {conf_eff:.2f} {src} (initiale {r.confidence:.2f})",
                              "points": round(20 * conf_eff, 1)})
 
             fresh = {"LIVE": (10, "récente"), "STALE": (0, "vieillissante"), "LOST": (-20, "perdue")}[status]
@@ -151,7 +161,9 @@ class DecisionEngine:
 
             growth = (t or self.default)["sigma_growth_m_per_min"]
             sigma_eff = min(self.sigma_max, r.sigma + growth * age / 60)
-            contribs.append({"factor": "uncertainty", "label": f"Incertitude de position ±{sigma_eff:.0f} m",
+            if r.ona and r.ona.get("sigma") is not None:
+                sigma_eff = float(r.ona["sigma"])
+            contribs.append({"factor": "uncertainty", "label": f"Incertitude de position ±{sigma_eff:.1f} m" if sigma_eff < 10 else f"Incertitude de position ±{sigma_eff:.0f} m",
                              "points": -round(10 * min(1.0, sigma_eff / 25), 1)})
 
             if status != "LOST":
@@ -174,6 +186,10 @@ class DecisionEngine:
                 limits.append("Incohérence signalée : vérifier avant d'agir")
             if status == "LOST":
                 limits.append("Donnée trop ancienne : position probablement périmée")
+            rescout = bool(r.ona and r.ona.get("status") == "RESCOUT")
+            if rescout:
+                limits.append("L'ONA demande une re-exploration (RESCOUT) : information trop vieille pour y envoyer "
+                              "l'Executor sans votre accord")
             if r.confidence < 0.5:
                 limits.append(f"Détection peu sûre (confiance initiale {r.confidence:.2f}) : à confirmer")
             if t is None:
@@ -186,6 +202,7 @@ class DecisionEngine:
             level = "off" if status == "LOST" else (
                 "critical" if score >= 70 else "serious" if score >= 50 else "caution" if score >= 30 else "normal")
             results.append({
+                "rescout": rescout, "threat": any(c["factor"] == "proximity" for c in contribs),
                 "target_id": r.target_id, "kind": r.kind, "event_type": r.event_type, "status": status,
                 "score": score, "level": level,
                 "contributions": sorted(contribs, key=lambda c: -abs(c["points"])),
@@ -196,16 +213,26 @@ class DecisionEngine:
         for i, z in enumerate(results, 1):
             z["rank"] = i
 
-        candidates = [z for z in results if z["event_type"] == "victim" and z["status"] != "LOST"
-                      and z["score"] >= self.ai["mission_min_score"]][: self.ai["mission_max_targets"]]
+        # Mission : les cibles pour lesquelles l'Executor emporte quelque chose (kit médical, balle extinctrice).
+        # Ordre : d'abord un feu qui menace une victime (il s'étend), puis par score. RESCOUT exclu : l'opérateur
+        # peut toujours l'ajouter lui-même (contrôle humain).
+        mission_types = set(self.ai.get("mission_types", ["victim", "fire"]))
+        candidates = [z for z in results if z["event_type"] in mission_types and z["status"] != "LOST"
+                      and not z["rescout"] and z["score"] >= self.ai["mission_min_score"]]
+        candidates.sort(key=lambda z: (0 if (z["event_type"] != "victim" and z["threat"]) else 1, -z["score"]))
+        candidates = candidates[: self.ai["mission_max_targets"]]
+        for z in results:
+            z.pop("rescout", None)
+            z.pop("threat", None)
         return {
             "model": "regles-v1",
             "generated_at": now,
             "targets": results,
             "mission_proposal": {
                 "target_ids": [z["target_id"] for z in candidates],
-                "rationale": (f"Victimes actives triées par score décroissant (seuil {self.ai['mission_min_score']}, "
-                              f"{self.ai['mission_max_targets']} au plus). Cibles perdues exclues. "
+                "rationale": (f"Victimes et feux actifs (seuil {self.ai['mission_min_score']}, "
+                              f"{self.ai['mission_max_targets']} au plus) : d'abord un feu qui menace une victime, "
+                              "puis par score. Cibles perdues ou à re-explorer exclues. "
                               "L'opérateur valide ou modifie avant l'envoi."),
             },
             "global_factors": [

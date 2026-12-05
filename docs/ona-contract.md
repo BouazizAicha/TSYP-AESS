@@ -71,10 +71,24 @@ sur `/ona/parsed_targets` (`{stamp, origin, targets, trails}`). Conversion : `ro
 | Topic MQTT | Contenu | Fréquence |
 |---|---|---|
 | `targets/<type>-<writer>-<seq>` | une cible par événement HUMAN / FIRE / HAZARD (`eventType` : victim, fire, hazard), position de l'événement (`ex`, `ey`) | à chaque changement + keepalive 3 s |
-| `robots/<nom>` | pose de `writer1`, `writer2`, `executor` (`/<nom>/odom`) ; variable `ROBOTS` | 2 Hz |
-| `ona/map` | carte construite au fil des scans LiDAR (`/<nom>/scan`) : grille d'occupation `{res, x0, y0, w, h, encoding: "u8-zlib-base64", data}`, cellules 0 inconnu / 1 libre / 2 mur, ligne 0 = sud | toutes les 2 s si elle a changé |
+| `robots/<nom>` | pose de `writer1`, `writer2`, `executor` (`/<nom>/odom`) ; variable `ROBOTS` | 2 Hz, **seulement au contact d'un relais** |
+| `ona/map` | carte construite avec les scans LiDAR (`/<nom>/scan`) **rapatriés aux relais** : grille d'occupation `{res, x0, y0, w, h, encoding: "u8-zlib-base64", data}`, cellules 0 inconnu / 1 libre / 2 mur, ligne 0 = sud | toutes les 2 s si elle a changé |
 | `ona/trails` | `{trails: {writer1: [[x, y], ...]}}` : balises RFID déposées, dans l'ordre | toutes les 2 s |
 | `ona/site` | `{origin: [lat, lon]}` : origine GPS du repère (mission.yaml) ; le poste l'utilise pour placer la carte | toutes les 10 s |
+
+Les cibles portent aussi `staleness` : `{pod, sigma, status: ACTIVE|RESCOUT, ageS, timeScale}`, le vieillissement
+calculé par l'ONA. Le poste et l'IA l'affichent tel quel : l'opérateur voit exactement ce que l'Executor recevra.
+
+**Zéro radio dans la zone.** Un Writer ne transmet qu'à moins de 1 m d'un Strong Node (`STRONG_NODES`, valeurs de
+`mission.yaml`, rayon `UPLINK_RADIUS` comme `writer_rta`) ; l'Executor seulement à l'entrée. Entre deux relais, ses
+scans LiDAR restent à bord (`ScanBuffer`) et arrivent d'un coup au relais suivant. `LIVE_TELEMETRY=1` : tout en direct
+(débogage seulement).
+
+**Mission validée au poste.** Avec `cp_approval:=true` (patch `integration/patch_living_map_ws.py`), l'ONA publie son
+briefing sur `/ona/mission_proposal`. L'opérateur envoie le plan (`cmd/assign-plan`, signé) ; le pont publie sur
+`/ona/mission` (latched, format living_map) les seules cibles choisies, dans son ordre (`cp_order`), une cible RESCOUT
+gardée par l'opérateur étant forcée ACTIVE. Une fois l'Executor entré, plan et annulation sont refusés : il n'est
+plus joignable.
 
 Tous ces messages sont signés par l'ONA (Ed25519), comme les autres. Repère : celui de l'ONA (= monde Gazebo),
 en mètres, origine à l'entrée. Aucun plan n'est fourni à l'avance : la carte vient uniquement du LiDAR.

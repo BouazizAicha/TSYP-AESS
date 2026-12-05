@@ -81,15 +81,17 @@ function targetIcon(t: TargetView, level: Level, selected: boolean): string {
 }
 
 function robotIcon(r: RobotView): string {
+  // Zone sans radio : entre deux relais, on ne connaît que la position au dernier contact (contour pointillé)
   const level: Level = r.status === 'LIVE' ? 'standby' : r.status === 'STALE' ? 'caution' : 'off';
+  const ago = r.status === 'LIVE' ? '' : ` · contact il y a ${r.age_s < 60 ? `${Math.round(r.age_s)} s` : `${Math.round(r.age_s / 60)} min`}`;
   const letter = r.role === 'writer' ? 'W' : r.role === 'executor' ? 'E' : 'R';
   const cross = r.status === 'LOST' ? '<line x1="4" y1="4" x2="24" y2="24" stroke="#ff3838" stroke-width="3"/>' : '';
   return `<div class="rmark"><svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true">
-    <polygon points="14,1 26,8 26,20 14,27 2,20 2,8" fill="#101923" stroke="${LEVEL_COLOR[level]}" stroke-width="2.5"/>
+    <polygon points="14,1 26,8 26,20 14,27 2,20 2,8" fill="#101923" stroke="${LEVEL_COLOR[level]}" stroke-width="2.5"${r.status === 'LIVE' ? '' : ' stroke-dasharray="3 2"'}/>
     <text x="14" y="19" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">${letter}</text>${cross}</svg>
     <span class="tlabel">${r.robot_id === 'writer' ? 'Writer' : r.robot_id === 'executor' ? 'Executor' : r.robot_id.replace(/^writer/, 'Writer ')}${
-      r.status === 'LOST' ? ' (perdu)' : ''
-    }</span></div>`;
+      r.status === 'LOST' ? ' (sans contact)' : ''
+    }${ago}</span></div>`;
 }
 
 export default function MapView({ targets, robots, aiById, selected, onSelect, site, resetKey = 0, lidarMap = null, trails }: Props) {
@@ -380,7 +382,7 @@ export default function MapView({ targets, robots, aiById, selected, onSelect, s
         <span><i className="lg lg-wall" /> Mur vu par le LiDAR</span>
         <span><i className="lg lg-tag" /> Balise RFID déposée (trace)</span>
         <span><i className="lg lg-b" /> Balise signalée (fanion)</span>
-        <span><i className="lg lg-r" /> Robot (W, E)</span>
+        <span><i className="lg lg-r" /> Robot (W, E) : position au dernier contact radio (pointillé = hors de portée)</span>
         <span className="lg-line">Trait plein : à jour · pointillé : vieillit · gris : perdue</span>
         <span className="lg-line">Ellipse : incertitude (1σ), grandit avec l’âge</span>
       </details>

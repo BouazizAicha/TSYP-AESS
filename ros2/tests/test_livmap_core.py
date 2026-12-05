@@ -95,3 +95,43 @@ if __name__ == '__main__':
     test_walls_and_free_space(); test_message_roundtrip(); test_convert_livmap()
     g = build_demo_grid()
     print('ok', g.cells().shape, len(g.to_message(0)['data']), 'octets')
+
+
+def test_radio_contact_rules():
+    c = lm.RadioContact(lm.parse_nodes(None), radius=1.0)
+    assert c.in_contact('writer1', 0.3, 0.2)            # à l'entrée (ONA)
+    assert c.in_contact('writer1', 4.9, 2.2)            # près du relais (4.75, 2.5)
+    assert not c.in_contact('writer1', 2.5, 2.3)        # entre deux relais : pas de radio
+    assert c.in_contact('executor', 0.25, 0.0)          # l'Executor ne parle qu'à l'entrée
+    assert not c.in_contact('executor', 4.9, 2.2)       # ... même près d'un relais
+    assert lm.parse_nodes('1,2;3,4') == [(1.0, 2.0), (3.0, 4.0)]
+
+
+def test_scan_buffer_flushes_at_relay():
+    b = lm.ScanBuffer(max_scans=3)
+    for i in range(5):
+        b.add('writer1', (i,))
+    assert b.pending('writer1') == 3                    # on garde les plus récents
+    assert [s[0] for s in b.flush('writer1')] == [2, 3, 4]
+    assert b.pending('writer1') == 0
+
+
+def test_staleness_from_ona_and_mission_plan():
+    raw = {'stamp': 100.0, 'origin': [36.8992, 10.1897],
+           'targets': [{'writer': 'writer2', 'seq': 14, 'event_code': 1, 'x': 7.0, 'y': -1.2, 'ex': 7.3, 'ey': -1.9,
+                        'range': 0.7, 'dir': 4.7, 'timestamp': 90, 'pod0': 0.92, 'pod': 0.41, 'sigma': 0.55,
+                        'status': 'RESCOUT', 'age_s': 100.0},
+                       {'writer': 'writer1', 'seq': 7, 'event_code': 2, 'x': 6.5, 'y': 1.4, 'ex': 6.8, 'ey': 0.75,
+                        'range': 0.7, 'dir': 5.0, 'timestamp': 95, 'pod0': 0.9, 'pod': 0.88, 'sigma': 0.2,
+                        'status': 'ACTIVE', 'age_s': 50.0}],
+           'trails': {'writer1': [{'seq': 7, 'x': 6.5, 'y': 1.4}], 'writer2': [{'seq': 14, 'x': 7.0, 'y': -1.2}]}}
+    targets, _, _ = lm.convert_livmap(raw, now_wall=1_800_000_000.0)
+    p = dict(targets)['targets/victim-writer2-14']
+    assert p['staleness'] == {'pod': 0.41, 'sigma': 0.55, 'status': 'RESCOUT', 'ageS': 100.0, 'timeScale': 10.0}
+    assert p['uncertainty']['sigmaX'] == 0.55
+    # le poste valide : feu puis victime (RESCOUT gardé par l'opérateur -> forcé ACTIVE)
+    m = lm.plan_to_mission(raw, ['fire-writer1-7', 'victim-writer2-14', 'inconnu-1'], 'P-1', 'operateur')
+    assert m['cp_order'] == [['writer1', 7], ['writer2', 14]]
+    assert [t['status'] for t in m['targets']] == ['ACTIVE', 'ACTIVE']
+    assert m['trails'] == raw['trails'] and m['approved_by'] == 'operateur'
+    assert lm.plan_to_mission(raw, ['inconnu-1'], 'P-2', 'x') is None

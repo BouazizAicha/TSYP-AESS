@@ -35,6 +35,16 @@ export const TargetSchema = z.object({
     .optional(),
   eventType: eventType.optional(),
   severity: severity.optional(),
+  /** Vieillissement calculé par l'ONA (Staleness Engine de living_map) : prioritaire sur le calcul du poste. */
+  staleness: z
+    .object({
+      pod: z.number().min(0).max(1),
+      sigma: z.number().min(0).max(1000),
+      status: z.enum(['ACTIVE', 'RESCOUT']),
+      ageS: z.number().min(0).max(1e9),
+      timeScale: z.number().min(0).max(1e4).optional(),
+    })
+    .optional(),
 });
 export type Target = z.infer<typeof TargetSchema>;
 

@@ -24,7 +24,8 @@ const LINK: Record<Snapshot['link']['status'], { level: Level; label: string }> 
   UNKNOWN: { level: 'standby', label: 'Lien en attente' },
 };
 
-const ROBOT_LEVEL: Record<string, Level> = { LIVE: 'normal', STALE: 'caution', LOST: 'critical' };
+// Entre deux relais, un robot est hors de portée radio : c'est normal (standby), pas une alarme
+const ROBOT_LEVEL: Record<string, Level> = { LIVE: 'normal', STALE: 'standby', LOST: 'critical' };
 
 /** Niveau d'un robot : le pire entre sa fraîcheur et l'état qu'il déclare (panne, nœud planté). */
 function robotLevel(r: { status: string; state?: string } | undefined): Level {
@@ -144,6 +145,7 @@ export default function Dashboard({ token, user, onLogout }: Props) {
     ? [...writers].sort((a, b) => ['LIVE', 'STALE', 'LOST'].indexOf(b.status) - ['LIVE', 'STALE', 'LOST'].indexOf(a.status))[0]
     : writers[0];
   const writersLive = writers.filter((r) => r.status === 'LIVE').length;
+  const writersLost = writers.filter((r) => r.status === 'LOST').length;
   const executor = snap?.robots.find((r) => r.role === 'executor');
   const aiStale = !snap?.ai || snap.ai.age_s > 5;
   const isOperator = user.role === 'operator';
@@ -188,8 +190,8 @@ export default function Dashboard({ token, user, onLogout }: Props) {
             label={writers.length > 1 ? 'Writers' : 'Writer'}
             sublabel={
               writers.length > 1
-                ? `${writersLive}/${writers.length} en ligne`
-                : writer ? (writer.status === 'LOST' ? 'perdu' : robotState(writer.state).text) : 'absent'
+                ? writersLost ? `${writersLost} sans contact` : `${writersLive}/${writers.length} au relais`
+                : writer ? (writer.status === 'LOST' ? 'sans contact' : writer.status === 'STALE' ? 'hors de portée' : robotState(writer.state).text) : 'absent'
             }
             size="small"
           />
@@ -197,7 +199,7 @@ export default function Dashboard({ token, user, onLogout }: Props) {
             icon="mission"
             status={robotLevel(executor)}
             label="Executor"
-            sublabel={executor ? (executor.status === 'LOST' ? 'perdu' : robotState(executor.state).text) : 'absent'}
+            sublabel={executor ? (executor.status === 'LIVE' ? robotState(executor.state).text : 'en zone sans radio') : 'absent'}
             size="small"
           />
           <RuxMonitoringIcon

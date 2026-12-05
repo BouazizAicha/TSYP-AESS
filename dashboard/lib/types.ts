@@ -35,6 +35,12 @@ export interface TargetView {
   first_seen: number;
   updates: number;
   acknowledged_by: string | null;
+  /** L'ONA demande une re-exploration (information trop vieille pour y envoyer l'Executor). */
+  rescout?: boolean;
+  /** Facteur d'accélération du temps de l'ONA (démo) ; 1 = temps réel. */
+  time_scale?: number;
+  /** Qui calcule le vieillissement : l'ONA (référence) ou le poste (à défaut). */
+  staleness_source?: 'ona' | 'poste';
 }
 
 export interface RobotView {
