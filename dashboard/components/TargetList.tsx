@@ -2,21 +2,20 @@
 
 import { RuxStatus } from '@/lib/astro';
 import { useEffect, useRef, useState } from 'react';
-import { FRESHNESS_LABEL, LEVEL_LABEL, fmtAge } from '@/lib/format';
-import type { AiTarget, Level, TargetView } from '@/lib/types';
+import { LEVEL_LABEL, TYPE_LETTER, fmtAge } from '@/lib/format';
+import { boosts, headline, humanContext, penalties, rankReason } from '@/lib/explain';
+import type { AiTarget, Level, Snapshot, TargetView } from '@/lib/types';
 
 interface Props {
   targets: TargetView[];
   aiById: Map<string, AiTarget>;
   aiAvailable: boolean;
+  snap: Snapshot | null;
   selected: string | null;
   onSelect: (id: string) => void;
   canAct: boolean;
   onAck: (id: string) => Promise<unknown>;
-}
-
-function plural(n: number, one: string, many: string): string {
-  return `${n} ${n > 1 ? many : one}`;
+  onPrioritize: (id: string) => void;
 }
 
 function sortKey(t: TargetView, ai?: AiTarget): number {
@@ -24,8 +23,12 @@ function sortKey(t: TargetView, ai?: AiTarget): number {
   return 1000 + (t.status === 'LOST' ? 500 : 0);
 }
 
-export default function TargetList({ targets, aiById, aiAvailable, selected, onSelect, canAct, onAck }: Props) {
+const fmt = (n: number) => `${n >= 0 ? '+' : '−'}${Math.abs(n).toFixed(1).replace('.0', '')}`;
+
+export default function TargetList(props: Props) {
+  const { targets, aiById, aiAvailable, snap, selected, onSelect, canAct, onAck, onPrioritize } = props;
   const [open, setOpen] = useState<string | null>(null);
+  const [showLost, setShowLost] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const rowRefs = useRef(new Map<string, HTMLLIElement>());
 
@@ -33,25 +36,18 @@ export default function TargetList({ targets, aiById, aiAvailable, selected, onS
     if (selected) rowRefs.current.get(selected)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }, [selected]);
 
-  const rows = [...targets].sort((a, b) => sortKey(a, aiById.get(a.target_id)) - sortKey(b, aiById.get(b.target_id)));
-  const active = targets.filter((t) => t.status !== 'LOST');
-  const count = (type: string) => active.filter((t) => t.event_type === type).length;
+  const sorted = [...targets].sort((a, b) => sortKey(a, aiById.get(a.target_id)) - sortKey(b, aiById.get(b.target_id)));
+  const lost = sorted.filter((t) => t.status === 'LOST');
+  const rows = showLost ? sorted : sorted.filter((t) => t.status !== 'LOST');
 
   return (
-    <section className="panel" aria-labelledby="targets-title">
-      <header className="panel-head">
-        <h2 id="targets-title">Cibles prioritaires</h2>
-        <span className="muted small">
-          {plural(count('victim'), 'victime', 'victimes')} · {plural(count('fire'), 'feu', 'feux')} ·{' '}
-          {plural(count('gas'), 'fuite de gaz', 'fuites de gaz')} · {plural(count('structural'), 'effondrement', 'effondrements')}
-        </span>
-      </header>
-      {!aiAvailable && rows.length > 0 && (
-        <p className="note caution">IA indisponible : cibles affichées sans score, par ordre d’arrivée.</p>
+    <section className="panel" aria-label="Cibles classées par priorité">
+      {!aiAvailable && targets.length > 0 && (
+        <p className="note caution">IA indisponible : cibles affichées sans classement, par ordre d’arrivée.</p>
       )}
       {error && <p className="note critical" role="alert">{error}</p>}
-      {rows.length === 0 && (
-        <p className="empty">Aucune cible reçue pour l’instant. Elles apparaîtront ici dès que l’ONA enverra des données.</p>
+      {targets.length === 0 && (
+        <p className="empty">Aucune cible pour l’instant. Elles apparaîtront ici, classées par priorité, dès que l’ONA enverra des données.</p>
       )}
       <ol className="targets">
         {rows.map((t) => {
@@ -59,83 +55,130 @@ export default function TargetList({ targets, aiById, aiAvailable, selected, onS
           const level: Level = t.status === 'LOST' ? 'off' : ai?.level ?? 'standby';
           const isOpen = open === t.target_id;
           const total = ai ? ai.contributions.reduce((s, c) => s + c.points, 0) : 0;
+          const ctx = ai && isOpen ? humanContext(t, ai, snap) : null;
           return (
             <li
               key={t.target_id}
               ref={(el) => {
                 if (el) rowRefs.current.set(t.target_id, el);
               }}
-              className={`target${selected === t.target_id ? ' selected' : ''}${t.status === 'LOST' ? ' lost' : ''}`}
+              className={`target lvl-${level}${selected === t.target_id ? ' selected' : ''}${t.status === 'LOST' ? ' lost' : ''}`}
             >
               <button className="target-main" onClick={() => onSelect(t.target_id)} aria-pressed={selected === t.target_id}>
                 <span className="rank">{ai ? `#${ai.rank}` : '–'}</span>
-                <RuxStatus status={level} label={LEVEL_LABEL[level]} />
-                <span className="tid">
-                  <strong>{t.target_id}</strong> {t.kind === 'beacon' ? 'balise · ' : ''}{t.label.toLowerCase()}
-                  <span className="sub">
-                    {FRESHNESS_LABEL[t.status]} · {fmtAge(t.age_s)} · confiance {t.confidence_eff.toFixed(2)}
+                <span className="tbody">
+                  <span className="ttitle">
+                    <RuxStatus status={level} label={LEVEL_LABEL[level]} />
+                    <span className={`tletter t-${t.event_type}`} aria-hidden="true">{TYPE_LETTER[t.event_type] ?? '?'}</span>
+                    <strong>{t.label}</strong>
+                    <span className="muted">{t.target_id}{t.kind === 'beacon' ? ' · balise' : ''}</span>
                   </span>
+                  <span className="headline">{headline(t)}</span>
+                  {ai && !isOpen && <span className="reason">{rankReason(t, ai)}</span>}
                 </span>
                 <span className="score" title="Score de priorité (0 à 100)">
                   {ai ? Math.round(ai.score) : '—'}
-                  <span className="bar" style={{ width: `${Math.min(100, ai?.score ?? 0)}%` }} />
+                  <span className="score-unit">/100</span>
                 </span>
               </button>
               <div className="target-actions">
                 {!t.acknowledged_by && t.status !== 'LOST' && <span className="tag-new">Nouveau</span>}
                 {ai && ai.flags.length > 0 && <span className="tag-flag">À vérifier</span>}
-                {t.acknowledged_by && <span className="tag-ok">Vu par {t.acknowledged_by}</span>}
+                {t.acknowledged_by && <span className="tag-ok">✓ vu par {t.acknowledged_by}</span>}
                 <span className="spacer" />
-                {canAct && !t.acknowledged_by && t.status !== 'LOST' && (
-                  <button className="linkbtn" onClick={() => onAck(t.target_id).catch((e: Error) => setError(e.message))}>
-                    ✓ Prendre en compte
+                {ai && (
+                  <button className={`why-btn${isOpen ? ' on' : ''}`} aria-expanded={isOpen} onClick={() => setOpen(isOpen ? null : t.target_id)}>
+                    {isOpen ? 'Fermer' : 'Pourquoi ?'}
                   </button>
                 )}
-                {ai && (
-                  <button className="linkbtn" aria-expanded={isOpen} onClick={() => setOpen(isOpen ? null : t.target_id)}>
-                    {isOpen ? 'Masquer' : 'Pourquoi ?'}
+                {canAct && !t.acknowledged_by && t.status !== 'LOST' && (
+                  <button className="linkbtn" onClick={() => onAck(t.target_id).catch((e: Error) => setError(e.message))}>
+                    Marquer vu
                   </button>
                 )}
               </div>
+
               {isOpen && ai && (
-                <div className="why">
-                  <p className="why-title">
-                    Score {Math.round(ai.score)} · niveau {LEVEL_LABEL[ai.level].toLowerCase()}
-                  </p>
-                  <table>
-                    <tbody>
-                      {ai.contributions.map((c) => (
-                        <tr key={c.factor}>
-                          <td>{c.label}</td>
-                          <td className={c.points >= 0 ? 'pos' : 'neg'}>
-                            {c.points >= 0 ? '+' : '−'}
-                            {Math.abs(c.points).toFixed(1).replace('.0', '')}
-                          </td>
-                        </tr>
-                      ))}
-                      <tr className="total">
-                        <td>Total</td>
-                        <td>{total.toFixed(1).replace('.0', '')}</td>
-                      </tr>
-                    </tbody>
-                  </table>
+                <div className="why" role="region" aria-label={`Pourquoi ${t.target_id} est classée #${ai.rank}`}>
+                  <p className="why-title">Pourquoi #{ai.rank} ?</p>
+                  <p className="why-lead">{rankReason(t, ai)}.</p>
+
+                  <div className="why-cols">
+                    <div>
+                      <p className="why-h up">▲ Ce qui la fait monter</p>
+                      <ul className="why-list">
+                        {boosts(t, ai).map((r) => (
+                          <li key={r.text}><span>{r.text}</span><b className="pos">{fmt(r.points)}</b></li>
+                        ))}
+                      </ul>
+                    </div>
+                    <div>
+                      <p className="why-h down">▼ Ce qui la fait baisser</p>
+                      <ul className="why-list">
+                        {penalties(t, ai).map((r) => (
+                          <li key={r.text}><span>{r.text}</span><b className="neg">{fmt(r.points)}</b></li>
+                        ))}
+                        {penalties(t, ai).length === 0 && <li className="muted">Rien</li>}
+                      </ul>
+                    </div>
+                  </div>
+
                   {ai.flags.map((f) => (
                     <p key={f} className="note serious">Incohérence : {f}</p>
                   ))}
                   {ai.limits.map((l) => (
                     <p key={l} className="note caution">Limite : {l}</p>
                   ))}
+
+                  {ctx && (
+                    <div className="note context">
+                      <strong>Ce que l’IA ne sait pas</strong>
+                      <p>{ctx}</p>
+                    </div>
+                  )}
+
                   {t.kind === 'beacon' && t.info && <p className="note">Message de la balise : « {t.info} »</p>}
-                  <p className="muted small">
-                    {t.kind === 'beacon' ? `Balise déposée il y a ${fmtAge(t.age_s)}` : `Reçue ${t.updates} fois`} · position locale ({t.x.toFixed(1)} m, {t.y.toFixed(1)} m) · source {t.source ?? '—'}
-                    {t.acknowledged_by ? ` · prise en compte par ${t.acknowledged_by}` : ''}
-                  </p>
+
+                  <div className="decide">
+                    <span>L’IA propose, <strong>vous décidez</strong>.</span>
+                    {canAct && t.status !== 'LOST' && (
+                      <button className="btn-secondary" onClick={() => onPrioritize(t.target_id)}>
+                        Passer en tête de la mission
+                      </button>
+                    )}
+                  </div>
+
+                  <details className="why-detail">
+                    <summary>Détail du calcul (score = somme des lignes)</summary>
+                    <table>
+                      <tbody>
+                        {ai.contributions.map((c) => (
+                          <tr key={c.factor}>
+                            <td>{c.label}</td>
+                            <td className={c.points >= 0 ? 'pos' : 'neg'}>{fmt(c.points)}</td>
+                          </tr>
+                        ))}
+                        <tr className="total">
+                          <td>Score</td>
+                          <td>{Math.max(0, total).toFixed(1).replace('.0', '')}</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                    <p className="muted small">
+                      {t.kind === 'beacon' ? `Balise déposée il y a ${fmtAge(t.age_s)}` : `Reçue ${t.updates} fois`} · position locale ({t.x.toFixed(1)} m, {t.y.toFixed(1)} m) · source {t.source ?? '—'} · modèle {snap?.ai?.model ?? '—'}
+                    </p>
+                  </details>
                 </div>
               )}
             </li>
           );
         })}
       </ol>
+      {lost.length > 0 && (
+        <button className="linkbtn show-lost" onClick={() => setShowLost(!showLost)}>
+          {showLost ? 'Masquer' : 'Afficher'} les {lost.length} cible{lost.length > 1 ? 's' : ''} perdue{lost.length > 1 ? 's' : ''}
+        </button>
+      )}
     </section>
   );
 }

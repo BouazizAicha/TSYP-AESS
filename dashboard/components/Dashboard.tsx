@@ -4,6 +4,7 @@ import { RuxButton, RuxClock, RuxGlobalStatusBar, RuxMonitoringIcon } from '@/li
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { io, Socket } from 'socket.io-client';
 import { backendUrl, fmtAge, robotState } from '@/lib/format';
+import { situation } from '@/lib/explain';
 import type { AiTarget, JournalEntry, Level, SessionUser, SiteConfig, Snapshot } from '@/lib/types';
 import Journal from './Journal';
 import MapView from './MapView';
@@ -40,6 +41,29 @@ export default function Dashboard({ token, user, onLogout }: Props) {
   const [connected, setConnected] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [site, setSite] = useState<SiteConfig | null>(null);
+  const [tab, setTab] = useState<'targets' | 'mission' | 'journal'>('targets');
+  const [override, setOverride] = useState<{ id: string; n: number } | null>(null);
+  const [guide, setGuide] = useState(true);
+
+  useEffect(() => {
+    try {
+      if (localStorage.getItem('lm-guide-hidden') === '1') setGuide(false);
+    } catch {
+      /* stockage indisponible : on affiche le guide */
+    }
+  }, []);
+  const hideGuide = () => {
+    setGuide(false);
+    try {
+      localStorage.setItem('lm-guide-hidden', '1');
+    } catch {
+      /* rien */
+    }
+  };
+  const prioritize = useCallback((id: string) => {
+    setOverride((o) => ({ id, n: (o?.n ?? 0) + 1 }));
+    setTab('mission');
+  }, []);
   const socketRef = useRef<Socket | null>(null);
 
   useEffect(() => {
@@ -91,6 +115,11 @@ export default function Dashboard({ token, user, onLogout }: Props) {
   const aiStale = !snap?.ai || snap.ai.age_s > 5;
   const isOperator = user.role === 'operator';
   const integrity = snap?.integrity;
+  const running = (snap?.missions ?? []).filter((m) => m.status === 'active' || m.status === 'pending').length;
+  const topTarget = useMemo(() => {
+    const best = snap?.ai?.targets.find((a) => a.rank === 1 && a.status !== 'LOST');
+    return best ? snap?.targets.find((t) => t.target_id === best.target_id) ?? null : null;
+  }, [snap]);
   const recentReject = !!integrity?.last_rejection && integrity.last_rejection.age_s < 60;
 
   /** Déconnexion : le serveur révoque le jeton avant qu'on l'oublie côté navigateur. */
@@ -117,7 +146,7 @@ export default function Dashboard({ token, user, onLogout }: Props) {
             icon="antenna-receive"
             status={link.level}
             label={link.label}
-            sublabel={snap?.link.heartbeat_age_s != null ? `signal ${fmtAge(snap.link.heartbeat_age_s)}` : '—'}
+            sublabel={snap?.link.status === 'OK' ? 'OK' : snap?.link.heartbeat_age_s != null ? `il y a ${fmtAge(snap.link.heartbeat_age_s)}` : '—'}
             size="small"
           />
           <RuxMonitoringIcon
@@ -137,15 +166,17 @@ export default function Dashboard({ token, user, onLogout }: Props) {
           <RuxMonitoringIcon
             icon="verified-user"
             status={!integrity ? 'off' : !integrity.signatures_required ? 'caution' : recentReject ? 'serious' : 'normal'}
-            label="Intégrité"
+            label="Sécurité"
             sublabel={
               !integrity
                 ? '—'
                 : !integrity.signatures_required
-                  ? 'signatures non exigées'
+                  ? 'non signé'
                   : recentReject
-                    ? `rejet : ${integrity.last_rejection!.reason}`
-                    : `${integrity.rejected} rejet${integrity.rejected > 1 ? 's' : ''} au total`
+                    ? 'message rejeté'
+                    : integrity.rejected > 0
+                      ? `OK · ${integrity.rejected} rejet${integrity.rejected > 1 ? 's' : ''}`
+                      : 'OK'
             }
             size="small"
           />
@@ -153,12 +184,15 @@ export default function Dashboard({ token, user, onLogout }: Props) {
             icon="processor"
             status={aiStale ? 'caution' : 'normal'}
             label="IA"
-            sublabel={aiStale ? 'indisponible' : snap?.ai?.model ?? ''}
+            sublabel={aiStale ? 'indisponible' : 'active'}
             size="small"
           />
         </div>
         <div slot="right-side" className="right-side">
           <RuxClock timezone="Africa/Tunis" small hideDate hideLabels />
+          <button className="linkbtn help-btn" onClick={() => { setGuide(true); setTab('targets'); }} aria-label="Afficher le guide rapide">
+            ? Aide
+          </button>
           <RuxButton secondary size="small" icon="exit-to-app" onClick={logout}>
             Déconnexion
           </RuxButton>
@@ -194,28 +228,72 @@ export default function Dashboard({ token, user, onLogout }: Props) {
           />
         </section>
         <aside className="side-pane">
-          <TargetList
-            targets={snap?.targets ?? []}
-            aiById={aiById}
-            aiAvailable={!aiStale}
-            selected={selected}
-            onSelect={setSelected}
-            canAct={isOperator}
-            onAck={(id) => emit('target:ack', { target_id: id })}
-          />
-          <MissionPanel
-            targets={snap?.targets ?? []}
-            aiById={aiById}
-            proposal={snap?.ai?.mission_proposal ?? null}
-            executor={executor ?? null}
-            missions={snap?.missions ?? []}
-            plans={snap?.plans ?? []}
-            canSend={isOperator && connected}
-            isOperator={isOperator}
-            onSend={(ids) => emit<{ ok: boolean; plan: { plan_id: string } }>('mission:send', { target_ids: ids })}
-            onCancel={() => emit('mission:cancel', {})}
-          />
-          <Journal entries={journal} />
+          <div className="sitrep" role="status" aria-live="polite">
+            <span className="sitrep-k">Situation</span>
+            <strong>{situation(snap)}</strong>
+            {topTarget && (
+              <span className="sitrep-next">
+                À faire : vérifier <button className="linkbtn" onClick={() => { setSelected(topTarget.target_id); setTab('targets'); }}>{topTarget.target_id}</button>
+                {' '}puis envoyer l’Executor (onglet Mission).
+              </span>
+            )}
+          </div>
+
+          {guide && (
+            <div className="guide">
+              <strong>Comment lire cet écran</strong>
+              <ol>
+                <li>La liste est <b>classée par l’IA</b> : la cible n°1 est à traiter en premier.</li>
+                <li>Cliquez sur <b>Pourquoi ?</b> pour voir en une seconde ce qui la fait monter ou baisser.</li>
+                <li><b>Vous décidez</b> : gardez l’ordre de l’IA ou changez-le, puis envoyez la mission.</li>
+              </ol>
+              <button className="linkbtn" onClick={hideGuide}>J’ai compris</button>
+            </div>
+          )}
+
+          <div className="tabs" role="tablist" aria-label="Panneaux">
+            <button role="tab" aria-selected={tab === 'targets'} className={tab === 'targets' ? 'on' : ''} onClick={() => setTab('targets')}>
+              Cibles <span className="count">{(snap?.targets ?? []).filter((t) => t.status !== 'LOST').length}</span>
+            </button>
+            <button role="tab" aria-selected={tab === 'mission'} className={tab === 'mission' ? 'on' : ''} onClick={() => setTab('mission')}>
+              Mission{running > 0 && <span className="count live">{running} en cours</span>}
+            </button>
+            <button role="tab" aria-selected={tab === 'journal'} className={tab === 'journal' ? 'on' : ''} onClick={() => setTab('journal')}>
+              Journal
+            </button>
+          </div>
+
+          <div role="tabpanel" hidden={tab !== 'targets'}>
+            <TargetList
+              targets={snap?.targets ?? []}
+              aiById={aiById}
+              aiAvailable={!aiStale}
+              snap={snap}
+              selected={selected}
+              onSelect={setSelected}
+              canAct={isOperator}
+              onAck={(id) => emit('target:ack', { target_id: id })}
+              onPrioritize={prioritize}
+            />
+          </div>
+          <div role="tabpanel" hidden={tab !== 'mission'}>
+            <MissionPanel
+              targets={snap?.targets ?? []}
+              aiById={aiById}
+              proposal={snap?.ai?.mission_proposal ?? null}
+              executor={executor ?? null}
+              missions={snap?.missions ?? []}
+              plans={snap?.plans ?? []}
+              canSend={isOperator && connected}
+              isOperator={isOperator}
+              onSend={(ids) => emit<{ ok: boolean; plan: { plan_id: string } }>('mission:send', { target_ids: ids })}
+              onCancel={() => emit('mission:cancel', {})}
+              override={override}
+            />
+          </div>
+          <div role="tabpanel" hidden={tab !== 'journal'}>
+            <Journal entries={journal} />
+          </div>
         </aside>
       </main>
     </div>

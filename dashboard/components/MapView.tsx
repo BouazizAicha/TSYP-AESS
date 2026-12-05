@@ -260,7 +260,7 @@ export default function MapView({ targets, robots, aiById, selected, onSelect, s
   return (
     <div className="map-wrap">
       <div ref={divRef} className="map" role="application" aria-label="Carte des cibles et des robots" />
-      <details className="legend" aria-label="Légende" open>
+      <details className="legend" aria-label="Légende">
         <summary>Légende</summary>
         <span><i className="lg lg-v" /> Victime</span>
         <span><i className="lg lg-f" /> Feu / danger</span>

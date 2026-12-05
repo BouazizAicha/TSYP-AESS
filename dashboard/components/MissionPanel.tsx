@@ -16,6 +16,8 @@ interface Props {
   isOperator: boolean;
   onSend: (ids: string[]) => Promise<{ ok: boolean; plan: { plan_id: string } }>;
   onCancel: () => Promise<unknown>;
+  /** Demande de l'opérateur (depuis « Pourquoi ? ») : mettre cette cible en tête, contre l'avis de l'IA. */
+  override: { id: string; n: number } | null;
 }
 
 const LEG: Record<MissionLeg['status'], { text: string; level: Level }> = {
@@ -31,7 +33,7 @@ const LEG: Record<MissionLeg['status'], { text: string; level: Level }> = {
  * L'ONA l'exécute étape par étape ; chaque étape revient comme une mission avec son statut.
  */
 export default function MissionPanel(props: Props) {
-  const { targets, aiById, proposal, executor, missions, plans, canSend, isOperator, onSend, onCancel } = props;
+  const { targets, aiById, proposal, executor, missions, plans, canSend, isOperator, onSend, onCancel, override } = props;
   const [order, setOrder] = useState<string[]>([]);
   const [edited, setEdited] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
@@ -42,6 +44,14 @@ export default function MissionPanel(props: Props) {
     if (!edited) setOrder(proposal?.target_ids ?? []);
   }, [proposalKey, edited]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  useEffect(() => {
+    if (!override) return;
+    setOrder((o) => [override.id, ...o.filter((x) => x !== override.id)]);
+    setEdited(true);
+    setFeedback({ ok: true, text: `${override.id} passée en tête par l’opérateur. Vérifiez l’ordre puis envoyez.` });
+  }, [override]);
+
+  const proposed = new Set(proposal?.target_ids ?? []);
   const byId = new Map(targets.map((t) => [t.target_id, t]));
   const addable = targets.filter((t) => t.status !== 'LOST' && !order.includes(t.target_id));
   const running = missions.filter((m) => m.status === 'active' || m.status === 'pending');
@@ -101,9 +111,12 @@ export default function MissionPanel(props: Props) {
         </div>
       )}
 
-      <p className="muted small">
-        {edited ? 'Ordre modifié par l’opérateur.' : 'Proposition de l’IA, mise à jour en direct.'} {proposal?.rationale}
+      <p className={`mission-src ${edited ? 'edited' : ''}`}>
+        {edited ? 'Ordre modifié par vous : l’IA ne le change plus.' : 'Ordre proposé par l’IA, mis à jour en direct. Modifiez-le si besoin, puis envoyez.'}
       </p>
+      {proposal?.rationale && !edited && (
+        <details className="why-detail"><summary>Comment l’IA a choisi cet ordre</summary><p className="muted small">{proposal.rationale}</p></details>
+      )}
       {order.length === 0 ? (
         <p className="muted">Aucune victime à proposer pour l’instant.</p>
       ) : (
@@ -115,8 +128,11 @@ export default function MissionPanel(props: Props) {
               <li key={id}>
                 <span className="step">{i + 1}</span>
                 <span className="mid">
-                  <strong>{id}</strong> {t ? `${t.kind === 'beacon' ? 'balise' : 'cible'} · ${t.label.toLowerCase()}` : 'cible disparue'}
-                  {ai && <span className="sub">score {Math.round(ai.score)}</span>}
+                  <span><strong>{t ? t.label : 'Cible disparue'}</strong> <span className="muted">{id}{t?.kind === 'beacon' ? ' · balise' : ''}</span></span>
+                  <span className="sub">
+                    {ai ? `#${ai.rank} · score ${Math.round(ai.score)}` : ''}
+                    {!proposed.has(id) && <span className="tag-op">ajout opérateur</span>}
+                  </span>
                 </span>
                 {isOperator && (
                   <span className="mbtns">
@@ -138,7 +154,7 @@ export default function MissionPanel(props: Props) {
             onChange={(e) => e.target.value && change([...order, e.target.value])}
             disabled={addable.length === 0 || order.length >= 10}
           >
-            <option value="">Ajouter une cible…</option>
+            <option value="">+ Ajouter une cible…</option>
             {addable.map((t) => (
               <option key={t.target_id} value={t.target_id}>
                 {t.target_id} · {t.label.toLowerCase()}
@@ -147,7 +163,7 @@ export default function MissionPanel(props: Props) {
           </select>
           {edited && (
             <RuxButton size="small" secondary onClick={() => { setEdited(false); setFeedback(null); }}>
-              Revenir à la proposition
+              Revenir à l’IA
             </RuxButton>
           )}
           <RuxButton icon="send" disabled={!canSend || busy || order.length === 0}
